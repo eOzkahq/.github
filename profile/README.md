@@ -15,11 +15,11 @@
 </p>
 
 <p align="center">
-  Explore our projects and documentation at <a href="https://eozka.com" target="_blank">eOzka.com</a> and <a href="https://github.com/eOzkull/.github/wiki" target="_blank">Our Wiki.</a>
+  Explore our projects and documentation at <a href="https://eozka.com" target="_blank">eOzka.com</a> and <a href="https://github.com/eOzkahq/.github/wiki" target="_blank">Our Wiki.</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/eOzkull" target="_blank">
+  <a href="https://github.com/eOzkahq" target="_blank">
     <img src="https://img.shields.io/badge/GitHub-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub" />
   </a>
   &nbsp;&nbsp;
