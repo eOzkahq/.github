@@ -31,9 +31,21 @@ jobs:
       (github.event_name == 'issue_comment' && github.event.issue.pull_request != null)
     runs-on: ubuntu-latest
     steps:
+      - name: Check eOzka Bot App Secrets
+        id: check-app
+        env:
+          APP_ID: ${{ secrets.EOZKA_BOT_APP_ID }}
+          APP_KEY: ${{ secrets.EOZKA_BOT_PRIVATE_KEY }}
+        run: |
+          if [ -n "$APP_ID" ] && [ -n "$APP_KEY" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Mint eOzka Bot Token (if configured)
         id: app-token
-        if: ${{ secrets.EOZKA_BOT_APP_ID != '' && secrets.EOZKA_BOT_PRIVATE_KEY != '' }}
+        if: steps.check-app.outputs.configured == 'true'
         uses: actions/create-github-app-token@v1
         with:
           app-id: ${{ secrets.EOZKA_BOT_APP_ID }}
