@@ -1,0 +1,256 @@
+name: eOzka CLA Bot
+
+on:
+  workflow_call:
+    inputs:
+      exempt_org_members:
+        description: "Automatically pass CLA check for members of the eOzkahq organization"
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      EOZKA_BOT_APP_ID:
+        description: "GitHub App ID for eOzka Bot (required to persist CLA signatures centrally)"
+        required: false
+      EOZKA_BOT_PRIVATE_KEY:
+        description: "GitHub App private key for eOzka Bot (required to persist CLA signatures centrally)"
+        required: false
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  statuses: write
+
+jobs:
+  cla-check:
+    name: eOzka CLA Check
+    if: >
+      github.event_name == 'pull_request_target' ||
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request != null)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mint eOzka Bot Token (if configured)
+        id: app-token
+        if: ${{ secrets.EOZKA_BOT_APP_ID != '' && secrets.EOZKA_BOT_PRIVATE_KEY != '' }}
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.EOZKA_BOT_APP_ID }}
+          private-key: ${{ secrets.EOZKA_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Verify and Record eOzka CLA
+        uses: actions/github-script@v7
+        env:
+          HAS_APP_TOKEN: ${{ steps.app-token.outputs.token != '' }}
+          EXEMPT_ORG_MEMBERS: ${{ inputs.exempt_org_members }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token || github.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            const CLA_REPO_OWNER = "eOzkahq";
+            const CLA_REPO_NAME = ".github";
+            const CLA_FILE_PATH = "cla/signatures.json";
+            const CLA_DOC_URL = "https://github.com/eOzkahq/.github/blob/main/CLA.md";
+            const SIGN_PHRASE = "i have read the cla document and i hereby sign the cla";
+            const MARKER = "<!-- eozka-cla-bot:status -->";
+
+            let pr = context.payload.pull_request;
+            let prNumber = pr ? pr.number : context.payload.issue.number;
+            const isCommentEvent = context.event_name === "issue_comment";
+
+            if (isCommentEvent) {
+              const commentBody = (context.payload.comment.body || "").trim().toLowerCase();
+              const isSign = commentBody === SIGN_PHRASE || commentBody.includes(SIGN_PHRASE);
+              const isRecheck = commentBody === "recheck";
+              if (!isSign && !isRecheck) {
+                core.info("Comment is neither a CLA signature nor a recheck request; skipping.");
+                return;
+              }
+              const prRes = await github.rest.pulls.get({
+                owner,
+                repo,
+                pull_number: prNumber,
+              });
+              pr = prRes.data;
+            }
+
+            if (!pr) {
+              core.info("No pull request context; skipping.");
+              return;
+            }
+
+            const prAuthor = pr.user.login;
+            const prAuthorId = pr.user.id;
+            const isBot = pr.user.type === "Bot" || prAuthor.endsWith("[bot]");
+
+            async function loadLedger() {
+              const res = await github.rest.repos.getContent({
+                owner: CLA_REPO_OWNER,
+                repo: CLA_REPO_NAME,
+                path: CLA_FILE_PATH,
+                ref: "main",
+              });
+              const content = Buffer.from(res.data.content, "base64").toString("utf8");
+              return {
+                sha: res.data.sha,
+                data: JSON.parse(content),
+              };
+            }
+
+            async function isOrgMember(username) {
+              try {
+                await github.rest.orgs.checkMembershipForUser({
+                  org: CLA_REPO_OWNER,
+                  username,
+                });
+                return true;
+              } catch (_) {
+                return false;
+              }
+            }
+
+            async function upsertClaComment(body) {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner,
+                repo,
+                issue_number: prNumber,
+                per_page: 100,
+              });
+              const existing = comments.find((c) => c.body && c.body.includes(MARKER));
+              if (existing) {
+                await github.rest.issues.updateComment({
+                  owner,
+                  repo,
+                  comment_id: existing.id,
+                  body,
+                });
+              } else {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: prNumber,
+                  body,
+                });
+              }
+            }
+
+            async function setClaStatus(state, description) {
+              await github.rest.repos.createCommitStatus({
+                owner,
+                repo,
+                sha: pr.head.sha,
+                state,
+                context: "eOzka CLA",
+                target_url: CLA_DOC_URL,
+                description,
+              }).catch((err) => core.warning(`Commit status warning: ${err.message}`));
+            }
+
+            if (isBot) {
+              await setClaStatus("success", `Bot account (${prAuthor}) is exempt from CLA`);
+              core.info(`Bot account ${prAuthor} is exempt.`);
+              return;
+            }
+
+            if (process.env.EXEMPT_ORG_MEMBERS === "true" && (await isOrgMember(prAuthor))) {
+              await setClaStatus("success", `Organization member @${prAuthor} is covered`);
+              core.info(`Org member ${prAuthor} is covered.`);
+              return;
+            }
+
+            // Handle signing comment
+            let tokenMissingNote = "";
+            if (isCommentEvent) {
+              const commentUser = context.payload.comment.user.login;
+              const commentUserId = context.payload.comment.user.id;
+              const commentBody = (context.payload.comment.body || "").trim().toLowerCase();
+
+              if (commentBody.includes(SIGN_PHRASE)) {
+                if (process.env.HAS_APP_TOKEN !== "true") {
+                  tokenMissingNote = "\n> **Maintainer Note:** `EOZKA_BOT_APP_ID` and `EOZKA_BOT_PRIVATE_KEY` org secrets are not configured yet, so eOzka Bot cannot commit the signature to `eOzkahq/.github/cla/signatures.json`.";
+                } else {
+                  let saved = false;
+                  for (let attempt = 0; attempt < 3 && !saved; attempt++) {
+                    const ledger = await loadLedger();
+                    const already = (ledger.data.signatures || []).some(
+                      (s) => s.username.toLowerCase() === commentUser.toLowerCase() || s.user_id === commentUserId
+                    );
+                    if (already) {
+                      saved = true;
+                      break;
+                    }
+                    ledger.data.signatures.push({
+                      username: commentUser,
+                      user_id: commentUserId,
+                      signed_at: new Date().toISOString(),
+                      pr_url: pr.html_url,
+                      version: ledger.data.version || "1.0",
+                    });
+                    const encoded = Buffer.from(JSON.stringify(ledger.data, null, 2) + "\n", "utf8").toString("base64");
+                    try {
+                      await github.rest.repos.createOrUpdateFileContents({
+                        owner: CLA_REPO_OWNER,
+                        repo: CLA_REPO_NAME,
+                        path: CLA_FILE_PATH,
+                        message: `chore(cla): record signature for @${commentUser}`,
+                        content: encoded,
+                        sha: ledger.sha,
+                        branch: "main",
+                      });
+                      saved = true;
+                    } catch (err) {
+                      if (err.status === 409 && attempt < 2) continue;
+                      throw err;
+                    }
+                  }
+                }
+              }
+            }
+
+            // Verify PR author in central ledger
+            const ledger = await loadLedger();
+            const signedEntry = (ledger.data.signatures || []).find(
+              (s) => s.username.toLowerCase() === prAuthor.toLowerCase() || s.user_id === prAuthorId
+            );
+
+            if (signedEntry) {
+              await setClaStatus("success", `CLA signed by @${prAuthor}`);
+              const signedBody = [
+                MARKER,
+                `<p align="left">`,
+                `  <img src="https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets/eOzka-Monogram.svg" width="28" align="absmiddle" alt="eOzka" />`,
+                `  &nbsp;<strong>eOzka Bot · Contributor License Agreement</strong>`,
+                `</p>`,
+                ``,
+                `✅ **Thank you, @${prAuthor}!** Your [eOzka CLA](${CLA_DOC_URL}) signature is on file (v${signedEntry.version || "1.0"}). You are cleared to contribute across all public \`eOzkahq\` repositories.`,
+              ].join("\n");
+              await upsertClaComment(signedBody);
+              return;
+            }
+
+            await setClaStatus("failure", `Waiting for @${prAuthor} to sign the eOzka CLA`);
+            const unsignedBody = [
+              MARKER,
+              `<p align="left">`,
+              `  <img src="https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets/eOzka-Monogram.svg" width="28" align="absmiddle" alt="eOzka" />`,
+              `  &nbsp;<strong>eOzka Bot · Contributor License Agreement</strong>`,
+              `</p>`,
+              ``,
+              `Welcome, @${prAuthor}! Before we can merge this pull request, please sign the **[eOzka Contributor License Agreement (CLA)](${CLA_DOC_URL})**.`,
+              ``,
+              `- **You keep full ownership** of your work.`,
+              `- **Sign once** and you are covered across every public \`eOzkahq\` repository.`,
+              ``,
+              `To sign, copy and paste this exact comment below:`,
+              ``,
+              "```text",
+              `I have read the CLA Document and I hereby sign the CLA`,
+              "```",
+              ``,
+              `Once posted, **eOzka Bot** will record your signature and mark the \`eOzka CLA\` check as passing automatically.${tokenMissingNote}`,
+            ].join("\n");
+
+            await upsertClaComment(unsignedBody);
+            core.setFailed(`PR author @${prAuthor} has not signed the eOzka CLA yet.`);
