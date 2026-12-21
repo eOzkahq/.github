@@ -42,9 +42,10 @@ Registering a GitHub App gives the bot the **`eozka-bot[bot]`** identity (with y
 
 ## 3. Enable eOzka Bot in Any Public Repository
 
-In any public repo (such as `HomeLab-Skill`, `AutoDeploy`, `Open-Lms`, or any new repo), either:
-- Click **Actions** -> **New workflow** -> choose **eOzka PR & CLA Bot** from the organization templates, **OR**
-- Add `.github/workflows/eozka-bot.yml` with the contents of [`workflow-templates/eozka-bot.yml`](../workflow-templates/eozka-bot.yml).
+In any public repo (such as `HomeLab-Skill`, `AutoDeploy`, `Open-Lms`, or any new repo), add these **two** lightweight workflow files (no `pull_request_target` policy required):
+
+1. `.github/workflows/eozka-pr-trigger.yml` (from [`workflow-templates/eozka-pr-trigger.yml`](../workflow-templates/eozka-pr-trigger.yml)) — safely signals PR events via `pull_request`.
+2. `.github/workflows/eozka-bot.yml` (from [`workflow-templates/eozka-bot.yml`](../workflow-templates/eozka-bot.yml)) — runs `eozka-pr-bot.yml` and `eozka-cla.yml` via `workflow_run` and `issue_comment` with full `eozka-bot[bot]` permissions.
 
 ---
 

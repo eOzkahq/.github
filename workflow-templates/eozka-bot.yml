@@ -1,8 +1,9 @@
 name: eOzka Bot
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, edited, ready_for_review]
+  workflow_run:
+    workflows: ["eOzka PR Trigger"]
+    types: [completed]
   issue_comment:
     types: [created]
 
@@ -14,7 +15,7 @@ permissions:
 
 jobs:
   pr-bot:
-    if: github.event_name == 'pull_request_target'
+    if: github.event_name == 'workflow_run'
     uses: eOzkahq/.github/.github/workflows/eozka-pr-bot.yml@main
     secrets:
       EOZKA_BOT_APP_ID: ${{ secrets.EOZKA_BOT_APP_ID }}
@@ -22,7 +23,7 @@ jobs:
 
   cla-bot:
     if: >
-      github.event_name == 'pull_request_target' ||
+      github.event_name == 'workflow_run' ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request != null)
     uses: eOzkahq/.github/.github/workflows/eozka-cla.yml@main
     secrets:
