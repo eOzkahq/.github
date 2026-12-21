@@ -1,0 +1,38 @@
+# Default org-wide configuration for eOzka Bot (eOzkahq)
+# Any repository in the organization can override these settings by adding
+# its own `.github/eozka-bot.yml` on the default branch.
+
+maintainers:
+  - Inkesk-Dozing
+
+max_assignees: 1
+max_reviewers: 1
+min_description_length: 20
+conventional_commits: true
+strict_checks: true
+
+area_labels:
+  "area:ci":
+    - ".github/"
+  "area:docs":
+    - "docs/"
+    - "README.md"
+    - "CLA.md"
+    - "CONTRIBUTING.md"
+    - "llms"
+    - ".md"
+  "area:scripts":
+    - "scripts/"
+    - ".sh"
+    - ".ps1"
+  "area:examples":
+    - "examples/"
+  "area:tests":
+    - "test/"
+    - "tests/"
+    - "__tests__/"
+  "area:infra":
+    - "Dockerfile"
+    - "docker-compose"
+    - "terraform/"
+    - ".tf"
