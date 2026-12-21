@@ -1,0 +1,393 @@
+name: eOzka PR Bot
+
+on:
+  workflow_call:
+    inputs:
+      strict:
+        description: "Fail the workflow job if PR quality checks fail"
+        required: false
+        type: boolean
+        default: true
+    secrets:
+      EOZKA_BOT_APP_ID:
+        description: "GitHub App ID for eOzka Bot (optional; falls back to GITHUB_TOKEN)"
+        required: false
+      EOZKA_BOT_PRIVATE_KEY:
+        description: "GitHub App private key for eOzka Bot (optional; falls back to GITHUB_TOKEN)"
+        required: false
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  statuses: write
+
+jobs:
+  pr-triage:
+    name: eOzka PR Triage & Checks
+    if: github.event_name == 'pull_request_target' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mint eOzka Bot Token (if configured)
+        id: app-token
+        if: ${{ secrets.EOZKA_BOT_APP_ID != '' && secrets.EOZKA_BOT_PRIVATE_KEY != '' }}
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.EOZKA_BOT_APP_ID }}
+          private-key: ${{ secrets.EOZKA_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Run eOzka PR Triage, Labeling, Assignment & Checks
+        uses: actions/github-script@v7
+        env:
+          STRICT_CHECKS: ${{ inputs.strict }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token || github.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            const pr = context.payload.pull_request;
+            if (!pr) {
+              core.info("No pull_request in payload; skipping.");
+              return;
+            }
+
+            const prNumber = pr.number;
+            const author = pr.user.login;
+            const isBotAuthor = pr.user.type === "Bot" || author.endsWith("[bot]");
+
+            // --- Minimal YAML-subset parser for eozka-bot.yml ---
+            function parseSimpleConfig(raw) {
+              const cfg = {
+                maintainers: [],
+                max_assignees: 1,
+                max_reviewers: 1,
+                min_description_length: 20,
+                conventional_commits: true,
+                strict_checks: true,
+                area_labels: {},
+              };
+              let section = null;
+              let currentArea = null;
+              for (const lineRaw of raw.split(/\r?\n/)) {
+                const line = lineRaw.replace(/\s+#.*$/, "").trimEnd();
+                if (!line.trim() || line.trim().startsWith("#")) continue;
+
+                if (/^maintainers:\s*$/.test(line)) {
+                  section = "maintainers";
+                  currentArea = null;
+                  continue;
+                }
+                if (/^area_labels:\s*$/.test(line)) {
+                  section = "area_labels";
+                  currentArea = null;
+                  continue;
+                }
+
+                const kv = line.match(/^([a-z_]+):\s*(.+)$/);
+                if (kv && !line.startsWith(" ")) {
+                  section = null;
+                  currentArea = null;
+                  const [, key, val] = kv;
+                  const cleanVal = val.replace(/^["']|["']$/g, "").trim();
+                  if (key === "max_assignees" || key === "max_reviewers" || key === "min_description_length") {
+                    cfg[key] = parseInt(cleanVal, 10) || cfg[key];
+                  } else if (key === "conventional_commits" || key === "strict_checks") {
+                    cfg[key] = cleanVal === "true";
+                  }
+                  continue;
+                }
+
+                if (section === "maintainers") {
+                  const item = line.match(/^\s*-\s*(.+)$/);
+                  if (item) cfg.maintainers.push(item[1].replace(/^["']|["']$/g, "").trim());
+                } else if (section === "area_labels") {
+                  const areaMatch = line.match(/^\s{2}["']?([^"':]+)["']?:\s*$/);
+                  if (areaMatch) {
+                    currentArea = areaMatch[1].trim();
+                    cfg.area_labels[currentArea] = [];
+                    continue;
+                  }
+                  const patMatch = line.match(/^\s{4}-\s*(.+)$/);
+                  if (patMatch && currentArea) {
+                    cfg.area_labels[currentArea].push(patMatch[1].replace(/^["']|["']$/g, "").trim());
+                  }
+                }
+              }
+              return cfg;
+            }
+
+            async function fetchFile(targetOwner, targetRepo, path, ref) {
+              try {
+                const res = await github.rest.repos.getContent({
+                  owner: targetOwner,
+                  repo: targetRepo,
+                  path,
+                  ref,
+                });
+                if (res.data && res.data.content) {
+                  return Buffer.from(res.data.content, "base64").toString("utf8");
+                }
+              } catch (_) {
+                return null;
+              }
+              return null;
+            }
+
+            // 1. Load config (repo base branch first, then org .github default)
+            let rawConfig = await fetchFile(owner, repo, ".github/eozka-bot.yml", pr.base.ref);
+            if (!rawConfig) {
+              rawConfig = await fetchFile(owner, ".github", ".github/eozka-bot.yml", "main");
+            }
+            const config = rawConfig ? parseSimpleConfig(rawConfig) : parseSimpleConfig("");
+            if (config.maintainers.length === 0) config.maintainers = ["Inkesk-Dozing"];
+
+            // 2. Fetch changed files via API (safe for fork PRs)
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner,
+              repo,
+              pull_number: prNumber,
+              per_page: 100,
+            });
+
+            let additions = 0;
+            let deletions = 0;
+            const filenames = [];
+            for (const f of files) {
+              additions += f.additions || 0;
+              deletions += f.deletions || 0;
+              filenames.push(f.filename);
+            }
+            const totalChanges = additions + deletions;
+
+            // 3. Determine labels to apply
+            const desiredLabels = new Set();
+
+            // Size label
+            let sizeLabel = "size/XS";
+            if (totalChanges >= 500) sizeLabel = "size/XL";
+            else if (totalChanges >= 200) sizeLabel = "size/L";
+            else if (totalChanges >= 50) sizeLabel = "size/M";
+            else if (totalChanges >= 10) sizeLabel = "size/S";
+            desiredLabels.add(sizeLabel);
+
+            // Type label from Conventional Commit title
+            const titleMatch = pr.title.match(/^(feat|fix|docs|chore|refactor|ci|test|perf|build|style|revert)(\([a-z0-9._/-]+\))?!?:\s+(.+)/i);
+            const typeMap = {
+              feat: "type:feat",
+              fix: "type:fix",
+              docs: "type:docs",
+              chore: "type:chore",
+              refactor: "type:refactor",
+              ci: "type:ci",
+              test: "type:test",
+              perf: "type:perf",
+              build: "type:chore",
+              style: "type:chore",
+              revert: "type:fix",
+            };
+            if (titleMatch) {
+              const mapped = typeMap[titleMatch[1].toLowerCase()];
+              if (mapped) desiredLabels.add(mapped);
+            }
+
+            // Area labels
+            for (const [areaLabel, patterns] of Object.entries(config.area_labels)) {
+              for (const fname of filenames) {
+                if (patterns.some((p) => fname.startsWith(p) || fname.endsWith(p) || fname.includes(p))) {
+                  desiredLabels.add(areaLabel);
+                  break;
+                }
+              }
+            }
+
+            // Draft status label
+            if (pr.draft) {
+              desiredLabels.add("status:draft");
+            }
+
+            // Curated label colors
+            const labelColors = {
+              "size/XS": "0e8a16",
+              "size/S": "2ea44f",
+              "size/M": "d4b23c",
+              "size/L": "d93f0b",
+              "size/XL": "b60205",
+              "status:draft": "6e7781",
+            };
+            function colorForLabel(name) {
+              if (labelColors[name]) return labelColors[name];
+              if (name.startsWith("type:")) return "211a57";
+              if (name.startsWith("area:")) return "1d76db";
+              return "ededed";
+            }
+
+            // Sync labels cleanly (remove stale size/* or status:draft)
+            const currentLabels = (pr.labels || []).map((l) => l.name);
+            for (const existing of currentLabels) {
+              if (existing.startsWith("size/") && existing !== sizeLabel) {
+                await github.rest.issues.removeLabel({ owner, repo, issue_number: prNumber, name: existing }).catch(() => {});
+              }
+              if (existing === "status:draft" && !pr.draft) {
+                await github.rest.issues.removeLabel({ owner, repo, issue_number: prNumber, name: existing }).catch(() => {});
+              }
+            }
+
+            const existingRepoLabels = new Set(
+              (await github.paginate(github.rest.issues.listLabelsForRepo, { owner, repo, per_page: 100 })).map((l) => l.name)
+            );
+
+            const toAdd = [];
+            for (const lbl of desiredLabels) {
+              if (!existingRepoLabels.has(lbl)) {
+                await github.rest.issues.createLabel({
+                  owner,
+                  repo,
+                  name: lbl,
+                  color: colorForLabel(lbl),
+                }).catch(() => {});
+              }
+              if (!currentLabels.includes(lbl)) {
+                toAdd.push(lbl);
+              }
+            }
+            if (toAdd.length > 0) {
+              await github.rest.issues.addLabels({
+                owner,
+                repo,
+                issue_number: prNumber,
+                labels: toAdd,
+              });
+            }
+
+            // 4. Auto-assign & request reviewers (skip PR author)
+            const eligibleMaintainers = config.maintainers.filter((m) => m.toLowerCase() !== author.toLowerCase());
+            const assignedList = (pr.assignees || []).map((a) => a.login);
+            if (assignedList.length === 0 && eligibleMaintainers.length > 0) {
+              const offset = prNumber % eligibleMaintainers.length;
+              const rotated = [...eligibleMaintainers.slice(offset), ...eligibleMaintainers.slice(0, offset)];
+              const pickAssignees = rotated.slice(0, config.max_assignees);
+              try {
+                await github.rest.issues.addAssignees({
+                  owner,
+                  repo,
+                  issue_number: prNumber,
+                  assignees: pickAssignees,
+                });
+                assignedList.push(...pickAssignees);
+              } catch (err) {
+                core.warning(`Could not assign ${pickAssignees.join(", ")}: ${err.message}`);
+              }
+            }
+
+            const existingReviewers = (pr.requested_reviewers || []).map((r) => r.login);
+            if (existingReviewers.length === 0 && eligibleMaintainers.length > 0 && !pr.draft) {
+              const pickReviewers = eligibleMaintainers.slice(0, config.max_reviewers);
+              try {
+                await github.rest.pulls.requestReviewers({
+                  owner,
+                  repo,
+                  pull_number: prNumber,
+                  reviewers: pickReviewers,
+                });
+              } catch (err) {
+                core.warning(`Could not request reviewers: ${err.message}`);
+              }
+            }
+
+            // 5. Run PR Quality Checks
+            const checks = [];
+            const titlePass = !config.conventional_commits || Boolean(titleMatch);
+            checks.push({
+              name: "Conventional PR Title",
+              pass: titlePass,
+              detail: titlePass
+                ? "Follows Conventional Commits format"
+                : "Use `type: short summary` (e.g. `feat: add helper`, `fix: resolve bug`, `docs: update guide`)",
+            });
+
+            const cleanBody = (pr.body || "").replace(/<!--[\s\S]*?-->/g, "").trim();
+            const bodyPass = isBotAuthor || cleanBody.length >= config.min_description_length;
+            checks.push({
+              name: "PR Description",
+              pass: bodyPass,
+              detail: bodyPass
+                ? "Clear description provided"
+                : `Please add a short description (at least ${config.min_description_length} characters) explaining what changed and why`,
+            });
+
+            checks.push({
+              name: "Draft Status",
+              pass: true,
+              detail: pr.draft ? "Marked as Draft (reviewers paused until ready)" : "Ready for review",
+            });
+
+            const allChecksPassed = checks.every((c) => c.pass);
+
+            // Publish commit status
+            await github.rest.repos.createCommitStatus({
+              owner,
+              repo,
+              sha: pr.head.sha,
+              state: allChecksPassed ? "success" : "failure",
+              context: "eOzka PR Checks",
+              description: allChecksPassed
+                ? "All eOzka PR quality checks passed"
+                : "PR title or description needs attention",
+            }).catch((err) => core.warning(`Commit status warning: ${err.message}`));
+
+            // 6. Post or update single eOzka Bot triage comment
+            const marker = "<!-- eozka-pr-bot:triage -->";
+            const checkRows = checks
+              .map((c) => `| ${c.pass ? "✅" : "❌"} | **${c.name}** | ${c.detail} |`)
+              .join("\n");
+
+            const labelsDisplay = [...desiredLabels].map((l) => `\`${l}\``).join(" ");
+            const assigneesDisplay = assignedList.length > 0 ? assignedList.map((a) => `@${a}`).join(", ") : "_Unassigned_";
+
+            const commentBody = [
+              marker,
+              `<p align="left">`,
+              `  <img src="https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets/eOzka-Monogram.svg" width="28" align="absmiddle" alt="eOzka" />`,
+              `  &nbsp;<strong>eOzka Bot · PR Triage &amp; Checks</strong>`,
+              `</p>`,
+              ``,
+              `Hey @${author}! Thanks for contributing to **${owner}/${repo}** (${files.length} file(s), \`+${additions} / -${deletions}\`).`,
+              ``,
+              `| Status | Check | Details |`,
+              `|:---:|:---|:---|`,
+              checkRows,
+              ``,
+              `- **Labels:** ${labelsDisplay || "_None_"}`,
+              `- **Assigned:** ${assigneesDisplay}`,
+              allChecksPassed
+                ? `\nEverything looks clean and ready for maintainer review.`
+                : `\n> **Tip:** Update the PR title or description above and eOzka Bot will re-check automatically.`,
+            ].join("\n");
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number: prNumber,
+              per_page: 100,
+            });
+            const existingComment = comments.find((c) => c.body && c.body.includes(marker));
+            if (existingComment) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existingComment.id,
+                body: commentBody,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: prNumber,
+                body: commentBody,
+              });
+            }
+
+            const strict = process.env.STRICT_CHECKS !== "false" && config.strict_checks;
+            if (!allChecksPassed && strict) {
+              core.setFailed("eOzka PR Checks failed. See the PR triage comment for details.");
+            }
