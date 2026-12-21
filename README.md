@@ -13,5 +13,5 @@ This repository is the central hub for organization-wide GitHub configuration, r
 | [`.github/eozka-bot.yml`](.github/eozka-bot.yml) | Org-wide default configuration for PR labeling, assignment, and quality checks |
 | [`.github/workflows/eozka-pr-bot.yml`](.github/workflows/eozka-pr-bot.yml) | Reusable workflow for PR triage, auto-labeling, auto-assignment, and quality checks |
 | [`.github/workflows/eozka-cla.yml`](.github/workflows/eozka-cla.yml) | Reusable workflow for CLA verification and one-comment signing |
-| [`workflow-templates/`](workflow-templates/eozka-bot.yml) | One-click organization workflow template for `Actions -> New workflow` |
+| [`workflow-templates/`](workflow-templates/eozka-bot.yml) | Two-file `pull_request` -> `workflow_run` + `issue_comment` templates for `Actions -> New workflow` |
 | [`docs/EOZKA-BOT-SETUP.md`](docs/EOZKA-BOT-SETUP.md) | Step-by-step guide to register `eOzka Bot` and onboard public repositories |

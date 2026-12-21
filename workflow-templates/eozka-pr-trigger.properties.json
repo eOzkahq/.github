@@ -1,0 +1,8 @@
+{
+  "name": "eOzka PR Trigger",
+  "description": "Lightweight pull_request trigger paired with eOzka PR & CLA Bot so public repos work without pull_request_target.",
+  "iconName": "octicon git-pull-request",
+  "categories": [
+    "Automation"
+  ]
+}

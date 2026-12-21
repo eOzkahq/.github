@@ -28,6 +28,7 @@ jobs:
     if: >
       github.event_name == 'pull_request_target' ||
       github.event_name == 'pull_request' ||
+      github.event_name == 'workflow_run' ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request != null)
     runs-on: ubuntu-latest
     steps:
@@ -69,8 +70,30 @@ jobs:
             const MARKER = "<!-- eozka-cla-bot:status -->";
 
             let pr = context.payload.pull_request;
-            let prNumber = pr ? pr.number : context.payload.issue.number;
+            let prNumber = pr ? pr.number : (context.payload.issue ? context.payload.issue.number : null);
             const isCommentEvent = context.event_name === "issue_comment";
+
+            if (!pr && context.event_name === "workflow_run") {
+              const wfRun = context.payload.workflow_run;
+              const linkedPrs = (wfRun && wfRun.pull_requests) || [];
+              if (linkedPrs.length > 0) {
+                const prRes = await github.rest.pulls.get({
+                  owner,
+                  repo,
+                  pull_number: linkedPrs[0].number,
+                });
+                pr = prRes.data;
+              } else if (wfRun && wfRun.head_sha) {
+                const openPrs = await github.paginate(github.rest.pulls.list, {
+                  owner,
+                  repo,
+                  state: "open",
+                  per_page: 50,
+                });
+                pr = openPrs.find((p) => p.head && p.head.sha === wfRun.head_sha);
+              }
+              if (pr) prNumber = pr.number;
+            }
 
             if (isCommentEvent) {
               const commentBody = (context.payload.comment.body || "").trim().toLowerCase();
