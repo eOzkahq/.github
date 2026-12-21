@@ -35,7 +35,7 @@
     <img src="https://img.shields.io/badge/Instagram-E4405F?style=for-the-badge&logo=instagram&logoColor=white" alt="Instagram" />
   </a>
   &nbsp;&nbsp;
-  <a href="mailto:eozka.hq@gmail.com" target="_blank">
+  <a href="mailto:info@eOzka.com" target="_blank">
     <img src="https://img.shields.io/badge/Email-D14836?style=for-the-badge&logo=gmail&logoColor=white" alt="Email" />
   </a>
   <p align="center">
@@ -58,7 +58,7 @@
   <br/>
   <sub><i><b>Managed by the eOzka Engineering Team.</b></i></sub>
   <br/>
-  <sub><i>Contact us at <a href="mailto:eozka.hq@gmail.com">eozka.hq@gmail.com</a></i></sub>
+  <sub><i>Contact us at <a href="mailto:info@eOzka.com">info@eOzka.com</a></i></sub>
 </p>
 
 
