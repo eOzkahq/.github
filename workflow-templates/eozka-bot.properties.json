@@ -1,0 +1,9 @@
+{
+  "name": "eOzka PR & CLA Bot",
+  "description": "Auto-label, auto-assign, run PR quality checks, and enforce the eOzka Contributor License Agreement (CLA).",
+  "iconName": "octicon shield-check",
+  "categories": [
+    "Automation",
+    "Continuous Integration"
+  ]
+}
