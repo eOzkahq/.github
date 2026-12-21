@@ -1,0 +1,30 @@
+name: eOzka Bot
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  statuses: write
+
+jobs:
+  pr-bot:
+    if: github.event_name == 'pull_request_target'
+    uses: eOzkahq/.github/.github/workflows/eozka-pr-bot.yml@main
+    secrets:
+      EOZKA_BOT_APP_ID: ${{ secrets.EOZKA_BOT_APP_ID }}
+      EOZKA_BOT_PRIVATE_KEY: ${{ secrets.EOZKA_BOT_PRIVATE_KEY }}
+
+  cla-bot:
+    if: >
+      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request != null)
+    uses: eOzkahq/.github/.github/workflows/eozka-cla.yml@main
+    secrets:
+      EOZKA_BOT_APP_ID: ${{ secrets.EOZKA_BOT_APP_ID }}
+      EOZKA_BOT_PRIVATE_KEY: ${{ secrets.EOZKA_BOT_PRIVATE_KEY }}
