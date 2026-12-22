@@ -97,25 +97,28 @@ export default {
       "POST"
     );
 
+    const baseAsset = "https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets";
     const placeholder = [
       MARKER,
-      `> [!NOTE]`,
-      `> **Review in progress**`,
-      `>`,
-      `> eOzka Bot is analyzing the diff, security, and pre-merge checks. This comment updates automatically.`,
+      `<p align="left">`,
+      `  <img src="${baseAsset}/eOzka-Monogram-Badge.svg" width="28" align="absmiddle" alt="eOzka" />`,
+      `  &nbsp;<strong>eOzka Bot - AUGMENTING SENTIENT</strong>`,
+      `</p>`,
+      ``,
+      "```text",
+      `[ ⣿⣤⣀  AUGMENTING SENTIENT  ⣀⣤⣿ ]`,
+      `[ ●●●○○○○○○○ ] Analyzing diff, security & pre-merge checks...`,
+      "```",
       ``,
       `<details>`,
-      `<summary>Walkthrough</summary>`,
+      `<summary><strong>Walkthrough</strong></summary>`,
       ``,
-      `_Generating walkthrough..._`,
-      ``,
+      `_Indexing changed files..._`,
       `</details>`,
-      ``,
       `<details>`,
-      `<summary>Pre-merge checks</summary>`,
+      `<summary><strong>Pre-merge checks</strong></summary>`,
       ``,
-      `- Running automated checks...`,
-      ``,
+      `_Running automated checks..._`,
       `</details>`,
     ].join("\n");
 

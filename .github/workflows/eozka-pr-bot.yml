@@ -137,23 +137,25 @@ jobs:
               const existing = existingComments.find((c) => c.body && c.body.includes(marker));
               const scanningBody = [
                 marker,
-                `> [!NOTE]`,
-                `> **Review in progress**`,
-                `>`,
-                `> eOzka Bot is analyzing the diff, security, and pre-merge checks. This comment updates automatically.`,
+                `<p align="left">`,
+                `  <img src="${baseAsset}/eOzka-Monogram-Badge.svg" width="28" align="absmiddle" alt="eOzka" />`,
+                `  &nbsp;<strong>eOzka Bot - AUGMENTING SENTIENT</strong>`,
+                `</p>`,
+                ``,
+                "```text",
+                `[ ⣿⣤⣀  AUGMENTING SENTIENT  ⣀⣤⣿ ]`,
+                `[ ●●●○○○○○○○ ] Analyzing diff, security & pre-merge checks...`,
+                "```",
                 ``,
                 `<details>`,
-                `<summary>Walkthrough</summary>`,
+                `<summary><strong>Walkthrough</strong></summary>`,
                 ``,
-                `_Generating walkthrough..._`,
-                ``,
+                `_Indexing changed files..._`,
                 `</details>`,
-                ``,
                 `<details>`,
-                `<summary>Pre-merge checks</summary>`,
+                `<summary><strong>Pre-merge checks</strong></summary>`,
                 ``,
-                `- Running automated checks...`,
-                ``,
+                `_Running automated checks..._`,
                 `</details>`,
               ].join("\n");
               if (existing) {
@@ -887,20 +889,26 @@ jobs:
 
             const secSvg = (uniqueSecrets.length === 0 && uniqueSecurity.length === 0) ? "sec-pass.svg" : "sec-fail.svg";
             const secText = (uniqueSecrets.length === 0 && uniqueSecurity.length === 0) ? "Clean" : `${uniqueSecrets.length + uniqueSecurity.length} alert(s)`;
-            const alertKind = (uniqueSecrets.length > 0 || uniqueSecurity.length > 0 || !allChecksPassed)
-              ? "[!CAUTION]"
-              : "[!NOTE]";
-            const alertHeadline = !allChecksPassed
-              ? "Pre-merge checks need attention"
-              : (uniqueSecrets.length > 0 || uniqueSecurity.length > 0)
-                ? "Security findings detected"
-                : "Review complete";
             const commentBody = [
               marker,
-              `> ${alertKind}`,
-              `> **${alertHeadline}**`,
-              `>`,
-              `> **Risk:** ${mergeRisk} (${riskLevel}/5) | **Effort:** ${effort}/5 | **Health:** ${score}/100 (${grade}) | **Security:** ${secText}`,
+              `<p align="left">`,
+              `  <img src="${baseAsset}/eOzka-Monogram-Badge.svg" width="28" align="absmiddle" alt="eOzka" />`,
+              `  &nbsp;<strong>eOzka Bot - Review AUGMENTED</strong>`,
+              `</p>`,
+              ``,
+              `<p align="left">`,
+              `  <img src="${baseAsset}/risk-${riskLevel}.svg" width="52" align="absmiddle" alt="Risk ${riskLevel}/5" />`,
+              `  &nbsp;<strong>Risk:</strong> ${mergeRisk} (${riskLevel}/5)`,
+              `  &nbsp;&nbsp;&nbsp;`,
+              `  <img src="${baseAsset}/effort-${effort}.svg" width="52" align="absmiddle" alt="Effort ${effort}/5" />`,
+              `  &nbsp;<strong>Effort:</strong> ${effort}/5`,
+              `  &nbsp;&nbsp;&nbsp;`,
+              `  <img src="${baseAsset}/health-${grade.toLowerCase()}.svg" width="52" align="absmiddle" alt="Health ${score}/100" />`,
+              `  &nbsp;<strong>Health:</strong> ${score}/100`,
+              `  &nbsp;&nbsp;&nbsp;`,
+              `  <img src="${baseAsset}/${secSvg}" width="52" align="absmiddle" alt="Security ${secText}" />`,
+              `  &nbsp;<strong>Security:</strong> ${secText}`,
+              `</p>`,
               ``,
               riskNarrative,
               ``,
