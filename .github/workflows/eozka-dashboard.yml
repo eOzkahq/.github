@@ -23,6 +23,9 @@ jobs:
     name: Update eOzka Maintainer Dashboard
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: eozka-dashboard-${{ github.repository }}
+      cancel-in-progress: true
     steps:
       - name: Check eOzka Bot App Secrets
         id: check-app
