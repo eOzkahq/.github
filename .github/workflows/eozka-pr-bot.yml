@@ -618,21 +618,22 @@ jobs:
               ? `\n- **Advisories:** ${advisories.join(" | ")}`
               : "";
 
-            const healthCircle = score >= 90 ? "🟢" : score >= 75 ? "🟡" : score >= 60 ? "🟠" : "🔴";
-            const effortCircles = "🔵".repeat(effort) + "⚪".repeat(5 - effort);
-            const riskCircle = {
-              Minimal: "🟢",
-              Low: "🟡",
-              Moderate: "🟠",
-              High: "🔴",
-              Critical: "🚨",
-            }[mergeRisk] || "⚪";
+            const riskLevelMap = {
+              Minimal: 1,
+              Low: 2,
+              Moderate: 3,
+              High: 4,
+              Critical: 5,
+            };
+            const riskLevel = riskLevelMap[mergeRisk] || 1;
+            const passedCount = checks.filter((c) => c.pass).length;
+            const failedCount = checks.length - passedCount;
+            const checksBadge = failedCount === 0 ? `✅ ${passedCount}` : `❌ ${failedCount} failed, ✅ ${passedCount}`;
 
             const walkthroughBlock = walkthroughRows.length > 0
               ? [
-                  ``,
                   `<details>`,
-                  `<summary><strong>Reviewer's Guide (${files.length} file(s) changed)</strong></summary>`,
+                  `<summary><strong>Walkthrough (${files.length} file(s))</strong></summary>`,
                   ``,
                   `| File | Status | Changes & Context |`,
                   `|:---|:---:|:---|`,
@@ -642,6 +643,16 @@ jobs:
                 ].filter(Boolean).join("\n")
               : "";
 
+            const preMergeBlock = [
+              `<details${failedCount > 0 ? " open" : ""}>`,
+              `<summary><strong>Pre-merge checks: ${checksBadge}</strong></summary>`,
+              ``,
+              `| Status | Check | Details |`,
+              `|:---:|:---|:---|`,
+              checkRows,
+              `</details>`,
+            ].join("\n");
+
             const commentBody = [
               marker,
               `<p align="left">`,
@@ -649,25 +660,31 @@ jobs:
               `  &nbsp;<strong>eOzka Bot - PR Triage &amp; Code Review</strong>`,
               `</p>`,
               ``,
-              `Hey @${author}! Thanks for contributing to **${owner}/${repo}** (${files.length} file(s), \`+${additions} / -${deletions}\`).`,
+              `<table>`,
+              `  <tr>`,
+              `    <td width="58" align="center" valign="middle">`,
+              `      <img src="https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets/risk-${riskLevel}.svg" width="46" alt="Risk Level ${riskLevel}" />`,
+              `    </td>`,
+              `    <td valign="middle">`,
+              `      <strong>${mergeRisk} merge risk</strong><br/>`,
+              `      <sub>Level ${riskLevel} of 5 | Effort ${effort}/5 | PR Health ${score}/100 (Grade ${grade})</sub>`,
+              `    </td>`,
+              `  </tr>`,
+              `</table>`,
               ``,
-              `| PR Health | Review Effort | Merge Risk |`,
-              `|:---:|:---:|:---:|`,
-              `| ${healthCircle} **${score}/100** (Grade ${grade}) | ${effortCircles} **${effort}/5** | ${riskCircle} **${mergeRisk}** |`,
+              `Hey @${author}! Reviewed **${owner}/${repo}** (${files.length} file(s), \`+${additions} / -${deletions}\`).`,
               ``,
-              `| Status | Check | Details |`,
-              `|:---:|:---|:---|`,
-              checkRows,
+              walkthroughBlock,
+              preMergeBlock,
               ``,
               `- **Labels:** ${labelsDisplay || "_None_"}`,
               `- **Assigned:** ${assigneesDisplay}${hygieneLine}`,
-              walkthroughBlock,
               allChecksPassed
                 ? claSigned
-                  ? `\nEverything looks clean and ready for maintainer review. Comment \`/review\` anytime to re-run.`
+                  ? `\nReady for maintainer review. Comment \`/review\` anytime to re-run.`
                   : `\nPlease sign the CLA below so a maintainer can be assigned.`
                 : `\n> **Tip:** Fix the failed check(s) above and comment \`/review\` to re-check.`,
-            ].join("\n");
+            ].filter((line) => line !== undefined).join("\n");
 
             const comments = await github.paginate(github.rest.issues.listComments, {
               owner,
