@@ -707,7 +707,8 @@ jobs:
 
                     try {
                       const listRes = await fetch(
-                        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(geminiKey)}`
+                        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(geminiKey)}`,
+                        { signal: AbortSignal.timeout(8000) }
                       );
                       if (listRes.ok) {
                         const listData = await listRes.json();
@@ -718,39 +719,44 @@ jobs:
                         const stableFlash = genModels.filter((n) => n.includes("flash") && !n.includes("preview")).sort().reverse();
                         const stablePro = genModels.filter((n) => n.includes("pro") && !n.includes("preview") && n !== "gemini-pro-latest").sort().reverse();
                         const discovered = usePro
-                          ? [...stablePro.slice(0, 2), ...stableFlash.slice(0, 3)]
-                          : [...stableFlash.slice(0, 3), ...stablePro.slice(0, 1)];
+                          ? [...stableFlash.slice(0, 2), ...stablePro.slice(0, 1)]
+                          : [...stableFlash.slice(0, 2)];
                         if (discovered.length > 0) {
                           geminiModels = [...new Set([...discovered, ...geminiModels])];
                         }
                       }
                     } catch (_) {}
 
-                    for (const modelName of geminiModels.slice(0, 6)) {
-                      const gRes = await fetch(
-                        `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(geminiKey)}`,
-                        {
-                          method: "POST",
-                          headers: { "Content-Type": "application/json" },
-                          body: JSON.stringify({
-                            systemInstruction: { parts: [{ text: aiSystemPrompt }] },
-                            contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-                            generationConfig: {
-                              temperature: 0.2,
-                              responseMimeType: "application/json",
-                            },
-                          }),
+                    for (const modelName of geminiModels.slice(0, 4)) {
+                      try {
+                        const gRes = await fetch(
+                          `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(geminiKey)}`,
+                          {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            signal: AbortSignal.timeout(18000),
+                            body: JSON.stringify({
+                              systemInstruction: { parts: [{ text: aiSystemPrompt }] },
+                              contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+                              generationConfig: {
+                                temperature: 0.2,
+                                responseMimeType: "application/json",
+                              },
+                            }),
+                          }
+                        );
+                        if (gRes.ok) {
+                          const gData = await gRes.json();
+                          rawText = gData.candidates && gData.candidates[0] && gData.candidates[0].content && gData.candidates[0].content.parts && gData.candidates[0].content.parts[0] && gData.candidates[0].content.parts[0].text;
+                          if (rawText) {
+                            core.info(`AI review completed with ${modelName}.`);
+                            break;
+                          }
+                        } else {
+                          core.info(`Gemini (${modelName}) returned HTTP ${gRes.status}; trying next fallback.`);
                         }
-                      );
-                      if (gRes.ok) {
-                        const gData = await gRes.json();
-                        rawText = gData.candidates && gData.candidates[0] && gData.candidates[0].content && gData.candidates[0].content.parts && gData.candidates[0].content.parts[0] && gData.candidates[0].content.parts[0].text;
-                        if (rawText) {
-                          core.info(`AI review completed with ${modelName}.`);
-                          break;
-                        }
-                      } else {
-                        core.info(`Gemini (${modelName}) returned HTTP ${gRes.status}; trying next fallback.`);
+                      } catch (gErr) {
+                        core.info(`Gemini (${modelName}) timed out/errored: ${gErr.message}`);
                       }
                     }
                   }
