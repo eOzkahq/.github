@@ -898,7 +898,7 @@ jobs:
             for (const f of files.slice(0, 30)) {
               const fn = f.filename || "";
               const diffHash = crypto.createHash("sha256").update(fn).digest("hex");
-              const diffLink = `${pr.html_url}/files#diff-${diffHash}`;
+              const diffLink = `https://github.com/${owner}/${repo}/pull/${prNumber}/files#diff-${diffHash}`;
               const desc = aiFileSummaries[fn] || describeFileDeterministically(f);
               if (extractedNotes.length < 2) extractedNotes.push(`\`${fn}\`: ${desc}`);
               const entry = `- [\`${fn}\`](${diffLink}) - ${desc}`;
@@ -922,9 +922,10 @@ jobs:
                   `<summary><strong>Walkthrough (${files.length} file(s))</strong></summary>`,
                   ``,
                   groupedWalkthrough,
-                  files.length > 30 ? `\n_Showing first 30 of ${files.length} files._` : "",
+                  ...(files.length > 30 ? ["", `_Showing first 30 of ${files.length} files._`] : []),
+                  ``,
                   `</details>`,
-                ].filter(Boolean).join("\n")
+                ].join("\n")
               : "";
 
             const preMergeBlock = [
@@ -934,6 +935,7 @@ jobs:
               `| Status | Check | Details |`,
               `|:---:|:---|:---|`,
               checkRows,
+              ``,
               `</details>`,
             ].join("\n");
 
