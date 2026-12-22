@@ -83,14 +83,22 @@ jobs:
                   pull_number: linkedPrs[0].number,
                 });
                 pr = prRes.data;
-              } else if (wfRun && wfRun.head_sha) {
+              } else if (wfRun) {
                 const openPrs = await github.paginate(github.rest.pulls.list, {
                   owner,
                   repo,
                   state: "open",
                   per_page: 50,
                 });
-                pr = openPrs.find((p) => p.head && p.head.sha === wfRun.head_sha);
+                pr = openPrs.find(
+                  (p) =>
+                    p.head &&
+                    (p.head.sha === wfRun.head_sha ||
+                      (wfRun.head_branch &&
+                        p.head.ref === wfRun.head_branch &&
+                        (!wfRun.head_repository ||
+                          (p.head.repo && p.head.repo.full_name === wfRun.head_repository.full_name))))
+                );
               }
               if (pr) prNumber = pr.number;
             }
