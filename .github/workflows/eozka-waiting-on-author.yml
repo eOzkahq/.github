@@ -1,0 +1,143 @@
+name: eOzka Waiting on Author
+
+on:
+  workflow_call:
+    inputs:
+      dry_run:
+        description: "Only log actions without commenting or closing"
+        required: false
+        type: boolean
+        default: false
+      remind_days:
+        description: "Days before posting a reminder"
+        required: false
+        type: number
+        default: 14
+      close_days:
+        description: "Days before closing inactive items"
+        required: false
+        type: number
+        default: 30
+    secrets:
+      EOZKA_BOT_APP_ID:
+        description: "GitHub App ID for eOzka Bot (optional; falls back to GITHUB_TOKEN)"
+        required: false
+      EOZKA_BOT_PRIVATE_KEY:
+        description: "GitHub App private key for eOzka Bot (optional; falls back to GITHUB_TOKEN)"
+        required: false
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  follow-up:
+    name: Follow Up on Waiting Items
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check eOzka Bot App Secrets
+        id: check-app
+        env:
+          APP_ID: ${{ secrets.EOZKA_BOT_APP_ID }}
+          APP_KEY: ${{ secrets.EOZKA_BOT_PRIVATE_KEY }}
+        run: |
+          if [ -n "$APP_ID" ] && [ -n "$APP_KEY" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mint eOzka Bot Token (if configured)
+        id: app-token
+        if: steps.check-app.outputs.configured == 'true'
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.EOZKA_BOT_APP_ID }}
+          private-key: ${{ secrets.EOZKA_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Remind or Close Inactive Waiting-on-Author Items
+        uses: actions/github-script@v7
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          REMIND_DAYS: ${{ inputs.remind_days }}
+          CLOSE_DAYS: ${{ inputs.close_days }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token || github.token }}
+          script: |
+            const LABEL = "waiting on author";
+            const REMIND_AFTER_DAYS = parseInt(process.env.REMIND_DAYS || "14", 10);
+            const CLOSE_AFTER_DAYS = parseInt(process.env.CLOSE_DAYS || "30", 10);
+            const MARKER = "<!-- eozka-waiting-on-author-reminder -->";
+            const DAY = 24 * 60 * 60 * 1000;
+            const dryRun = process.env.DRY_RUN === "true";
+            const now = Date.now();
+            const { owner, repo } = context.repo;
+            const latest = (a, b) => (a === null || b > a ? b : a);
+
+            const items = await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, state: "open", labels: LABEL, per_page: 100,
+            });
+
+            for (const item of items) {
+              if (!item.labels.some((l) => (typeof l === "string" ? l : l.name) === LABEL)) continue;
+              const kind = item.pull_request ? "pull request" : "issue";
+              const author = item.user.login;
+
+              const timeline = await github.paginate(github.rest.issues.listEventsForTimeline, {
+                owner, repo, issue_number: item.number, per_page: 100,
+              });
+              let labelledAt = null;
+              for (const ev of timeline) {
+                if (ev.event === "labeled" && ev.label && ev.label.name === LABEL) {
+                  labelledAt = latest(labelledAt, Date.parse(ev.created_at));
+                }
+              }
+              if (labelledAt === null) continue;
+
+              let authorActiveAt = null;
+              let remindedAt = null;
+              for (const ev of timeline) {
+                const who = (ev.user && ev.user.login) || (ev.actor && ev.actor.login);
+                const at = Date.parse(ev.created_at || ev.submitted_at || (ev.committer && ev.committer.date) || "");
+                if (Number.isNaN(at) || at <= labelledAt) continue;
+                if (ev.event === "commented" && (ev.body || "").includes(MARKER)) {
+                  remindedAt = latest(remindedAt, at);
+                } else if (["commented", "reviewed", "head_ref_force_pushed"].includes(ev.event) && who === author) {
+                  authorActiveAt = latest(authorActiveAt, at);
+                } else if (ev.event === "committed") {
+                  authorActiveAt = latest(authorActiveAt, at);
+                }
+              }
+
+              const days = Math.floor((now - labelledAt) / DAY);
+              let action = "none";
+              if (authorActiveAt !== null) action = "skip";
+              else if (remindedAt === null && days >= REMIND_AFTER_DAYS) action = "remind";
+              else if (remindedAt !== null && days >= CLOSE_AFTER_DAYS && now - remindedAt >= (CLOSE_AFTER_DAYS - REMIND_AFTER_DAYS) * DAY) action = "close";
+
+              core.info(`#${item.number} (${kind}, ${days}d): ${action}`);
+              if (dryRun || (action !== "remind" && action !== "close")) continue;
+
+              if (action === "remind") {
+                await github.rest.issues.createComment({
+                  owner, repo, issue_number: item.number,
+                  body: [
+                    MARKER,
+                    `@${author}, this ${kind} has been waiting on your reply or update for ${days} days.`,
+                    ``,
+                    `If you are still working on it, a quick comment or push will keep it open. Otherwise it will be closed after ${CLOSE_AFTER_DAYS} days (and can always be reopened later).`,
+                  ].join("\n"),
+                });
+              } else {
+                await github.rest.issues.createComment({
+                  owner, repo, issue_number: item.number,
+                  body: `Closing this ${kind} after ${days} days waiting on @${author} with no reply. Comment anytime if you pick it up again and a maintainer can reopen it.`,
+                });
+                await github.rest.issues.update({
+                  owner, repo, issue_number: item.number, state: "closed",
+                  ...(item.pull_request ? {} : { state_reason: "not_planned" }),
+                });
+              }
+            }

@@ -1,0 +1,8 @@
+{
+  "name": "eOzka Maintainer Dashboard & Follow-Up",
+  "description": "Weekly pinned dashboard of open PRs & issues (who they are waiting on and why) plus daily waiting-on-author follow-ups.",
+  "iconName": "octicon pulse",
+  "categories": [
+    "Automation"
+  ]
+}

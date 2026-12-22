@@ -1,0 +1,222 @@
+name: eOzka Maintainer Dashboard
+
+on:
+  workflow_call:
+    secrets:
+      EOZKA_BOT_APP_ID:
+        description: "GitHub App ID for eOzka Bot (optional; falls back to GITHUB_TOKEN)"
+        required: false
+      EOZKA_BOT_PRIVATE_KEY:
+        description: "GitHub App private key for eOzka Bot (optional; falls back to GITHUB_TOKEN)"
+        required: false
+
+permissions:
+  actions: read
+  checks: read
+  contents: read
+  issues: write
+  pull-requests: read
+  statuses: read
+
+jobs:
+  dashboard:
+    name: Update eOzka Maintainer Dashboard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check eOzka Bot App Secrets
+        id: check-app
+        env:
+          APP_ID: ${{ secrets.EOZKA_BOT_APP_ID }}
+          APP_KEY: ${{ secrets.EOZKA_BOT_PRIVATE_KEY }}
+        run: |
+          if [ -n "$APP_ID" ] && [ -n "$APP_KEY" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mint eOzka Bot Token (if configured)
+        id: app-token
+        if: steps.check-app.outputs.configured == 'true'
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.EOZKA_BOT_APP_ID }}
+          private-key: ${{ secrets.EOZKA_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Build Open PRs & Issues State Dashboard
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ steps.app-token.outputs.token || github.token }}
+          script: |
+            const MARKER = "<!-- eozka-maintainer-dashboard -->";
+            const TITLE = "eOzka Maintainer Dashboard: Open PRs & Issues";
+            const WAITING_LABELS = ["waiting on author", "status:waiting-on-author"];
+            const MAINTAINERS = ["OWNER", "MEMBER", "COLLABORATOR"];
+            const DAY = 24 * 60 * 60 * 1000;
+            const now = Date.now();
+            const { owner, repo } = context.repo;
+            const server = context.serverUrl || "https://github.com";
+
+            const prQuery = `query($owner: String!, $repo: String!, $cursor: String) {
+              repository(owner: $owner, name: $repo) {
+                pullRequests(states: OPEN, first: 50, after: $cursor, orderBy: {field: CREATED_AT, direction: ASC}) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes {
+                    number title url createdAt isDraft mergeable reviewDecision headRefOid
+                    author { __typename login }
+                    labels(first: 20) { nodes { name } }
+                    closingIssuesReferences(first: 5) { nodes { number } }
+                    commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+                    timelineItems(last: 50, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, LABELED_EVENT]) {
+                      nodes {
+                        __typename
+                        ... on IssueComment { createdAt authorAssociation author { __typename login } }
+                        ... on PullRequestReview { submittedAt createdAt authorAssociation author { __typename login } }
+                        ... on PullRequestCommit { commit { committedDate } }
+                        ... on HeadRefForcePushedEvent { createdAt actor { login } }
+                        ... on LabeledEvent { createdAt label { name } }
+                      }
+                    }
+                  }
+                }
+              }
+            }`;
+
+            const prs = [];
+            let cursor = null;
+            do {
+              const page = (await github.graphql(prQuery, { owner, repo, cursor })).repository.pullRequests;
+              prs.push(...page.nodes);
+              cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+            } while (cursor);
+
+            const ago = (ms) => Math.max(0, Math.floor((now - ms) / DAY));
+            const since = (ms) => ({ 0: "today", 1: "1 day ago" })[ago(ms)] || `${ago(ms)} days ago`;
+            const cell = (t) => String(t).replace(/[\r\n]+/g, " ").replace(/\|/g, "\\|").slice(0, 75);
+
+            const prRows = [];
+            for (const pr of prs) {
+              const author = pr.author ? pr.author.login : "ghost";
+              const human = (a) => a && a.__typename !== "Bot";
+              let authorAt = Date.parse(pr.createdAt);
+              let maintainerAt = null;
+              let waitingLabelAt = null;
+              for (const item of pr.timelineItems.nodes) {
+                if (item.__typename === "LabeledEvent" && item.label && WAITING_LABELS.includes(item.label.name)) {
+                  waitingLabelAt = Math.max(waitingLabelAt || 0, Date.parse(item.createdAt));
+                } else if (item.__typename === "PullRequestCommit") {
+                  authorAt = Math.max(authorAt, Date.parse(item.commit.committedDate));
+                } else if (item.__typename === "HeadRefForcePushedEvent") {
+                  authorAt = Math.max(authorAt, Date.parse(item.createdAt));
+                } else if (item.__typename === "IssueComment" || item.__typename === "PullRequestReview") {
+                  if (!human(item.author)) continue;
+                  const at = Date.parse(item.submittedAt || item.createdAt);
+                  if (item.author.login === author) authorAt = Math.max(authorAt, at);
+                  else if (MAINTAINERS.includes(item.authorAssociation)) maintainerAt = Math.max(maintainerAt || 0, at);
+                }
+              }
+
+              const rollup = pr.commits.nodes[0] && pr.commits.nodes[0].commit.statusCheckRollup;
+              const ciState = rollup ? rollup.state : "NONE";
+              const hasWaitingLabel = pr.labels.nodes.some((l) => WAITING_LABELS.includes(l.name));
+
+              let waiting = "maintainer";
+              let why = "no maintainer reply yet";
+              if (hasWaitingLabel && authorAt <= (waitingLabelAt || 0)) {
+                [waiting, why] = ["author", `labelled waiting on author ${since(waitingLabelAt)}`];
+              } else if (pr.isDraft) {
+                [waiting, why] = ["author", "draft PR"];
+              } else if (pr.mergeable === "CONFLICTING") {
+                [waiting, why] = ["author", "merge conflict"];
+              } else if (ciState === "FAILURE" || ciState === "ERROR") {
+                [waiting, why] = ["author", "CI or CLA failing"];
+              } else if (maintainerAt !== null && maintainerAt > authorAt) {
+                [waiting, why] = ["author", `maintainer replied ${since(maintainerAt)}`];
+              } else if (pr.reviewDecision === "APPROVED") {
+                [waiting, why] = ["maintainer", "approved; ready to merge"];
+              } else if (maintainerAt !== null) {
+                [waiting, why] = ["maintainer", `author replied ${since(authorAt)}`];
+              }
+
+              prRows.push({
+                num: pr.number,
+                title: pr.title,
+                url: pr.url,
+                author,
+                ci: ciState.toLowerCase(),
+                waiting,
+                why,
+                days: ago(Date.parse(pr.createdAt)),
+                linked: pr.closingIssuesReferences.nodes.map((i) => `#${i.number}`).join(", ") || "none",
+              });
+            }
+
+            // Also track open issues (excluding the dashboard itself)
+            const openIssues = (await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, state: "open", per_page: 100,
+            })).filter((i) => !i.pull_request && !(i.body || "").includes(MARKER));
+
+            const issueRows = openIssues.map((iss) => {
+              const lbls = (iss.labels || []).map((l) => l.name);
+              const waiting = lbls.some((l) => WAITING_LABELS.includes(l)) ? "author" : "maintainer";
+              const why = waiting === "author"
+                ? "waiting on author reply"
+                : (iss.assignees || []).length > 0
+                  ? `assigned to ${(iss.assignees || []).map((a) => "@" + a.login).join(", ")}`
+                  : "needs triage / assignment";
+              return {
+                num: iss.number,
+                title: iss.title,
+                url: iss.html_url,
+                author: iss.user.login,
+                waiting,
+                why,
+                days: ago(Date.parse(iss.created_at)),
+              };
+            });
+
+            const prMaint = prRows.filter((r) => r.waiting === "maintainer");
+            const prAuth = prRows.filter((r) => r.waiting === "author");
+            const formatPrTable = (list) => list.length === 0 ? ["_None._"] : [
+              "| Pull request | Author | Days | CI | Linked | Why |",
+              "|---|---|---:|---|---|---|",
+              ...list.map((r) => `| [#${r.num}](${r.url}) ${cell(r.title)} | @${r.author} | ${r.days} | ${r.ci} | ${r.linked} | ${cell(r.why)} |`),
+            ];
+            const formatIssueTable = (list) => list.length === 0 ? ["_None._"] : [
+              "| Issue | Author | Days | Waiting on | Status |",
+              "|---|---|---:|---|---|",
+              ...list.map((r) => `| [#${r.num}](${r.url}) ${cell(r.title)} | @${r.author} | ${r.days} | ${r.waiting} | ${cell(r.why)} |`),
+            ];
+
+            const baseAsset = "https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets";
+            const body = [
+              MARKER,
+              `<p align="left">`,
+              `  <img src="${baseAsset}/eOzka-Monogram-Badge.svg" width="26" align="absmiddle" alt="eOzka" />`,
+              `  &nbsp;<strong>eOzka Maintainer Dashboard</strong>`,
+              `</p>`,
+              ``,
+              `**Updated:** ${new Date(now).toISOString().slice(0, 16).replace("T", " ")} UTC | **Open PRs:** ${prRows.length} (${prMaint.length} waiting on maintainers, ${prAuth.length} on authors) | **Open Issues:** ${issueRows.length}`,
+              ``,
+              `### PRs Waiting on Maintainers (${prMaint.length})`,
+              ...formatPrTable(prMaint),
+              ``,
+              `### PRs Waiting on Authors (${prAuth.length})`,
+              ...formatPrTable(prAuth),
+              ``,
+              `### Open Issues (${issueRows.length})`,
+              ...formatIssueTable(issueRows),
+            ].join("\n");
+
+            const existingIssues = await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, state: "open", per_page: 100,
+            });
+            const existing = existingIssues.find((i) => !i.pull_request && (i.body || "").includes(MARKER));
+            if (existing) {
+              await github.rest.issues.update({ owner, repo, issue_number: existing.number, body });
+            } else {
+              const { data: created } = await github.rest.issues.create({ owner, repo, title: TITLE, body });
+              await github.graphql("mutation($id: ID!) { pinIssue(input: {issueId: $id}) { issue { number } } }", { id: created.node_id }).catch(() => {});
+            }
