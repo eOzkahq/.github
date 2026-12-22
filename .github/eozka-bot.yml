@@ -10,6 +10,11 @@ max_reviewers: 1
 min_description_length: 20
 conventional_commits: true
 strict_checks: true
+ai_skip_maintainers: true
+
+# REMOVE AFTER TESTING: allows listed maintainers/CODEOWNERS to trigger AI review during testing
+ai_testing_authors:
+  - Inkesk-Dozing
 
 area_labels:
   "area:ci":

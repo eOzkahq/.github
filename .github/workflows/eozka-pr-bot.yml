@@ -189,11 +189,13 @@ jobs:
             function parseSimpleConfig(raw) {
               const cfg = {
                 maintainers: [],
+                ai_testing_authors: [],
                 max_assignees: 1,
                 max_reviewers: 1,
                 min_description_length: 20,
                 conventional_commits: true,
                 strict_checks: true,
+                ai_skip_maintainers: true,
                 area_labels: {},
               };
               let section = null;
@@ -204,6 +206,11 @@ jobs:
 
                 if (/^maintainers:\s*$/.test(line)) {
                   section = "maintainers";
+                  currentArea = null;
+                  continue;
+                }
+                if (/^ai_testing_authors:\s*$/.test(line)) {
+                  section = "ai_testing_authors";
                   currentArea = null;
                   continue;
                 }
@@ -221,7 +228,7 @@ jobs:
                   const cleanVal = val.replace(/^["']|["']$/g, "").trim();
                   if (key === "max_assignees" || key === "max_reviewers" || key === "min_description_length") {
                     cfg[key] = parseInt(cleanVal, 10) || cfg[key];
-                  } else if (key === "conventional_commits" || key === "strict_checks") {
+                  } else if (key === "conventional_commits" || key === "strict_checks" || key === "ai_skip_maintainers") {
                     cfg[key] = cleanVal === "true";
                   }
                   continue;
@@ -230,6 +237,9 @@ jobs:
                 if (section === "maintainers") {
                   const item = line.match(/^\s*-\s*(.+)$/);
                   if (item) cfg.maintainers.push(item[1].replace(/^["']|["']$/g, "").trim());
+                } else if (section === "ai_testing_authors") {
+                  const item = line.match(/^\s*-\s*(.+)$/);
+                  if (item) cfg.ai_testing_authors.push(item[1].replace(/^["']|["']$/g, "").trim());
                 } else if (section === "area_labels") {
                   const areaMatch = line.match(/^\s{2}["']?([^"':]+)["']?:\s*$/);
                   if (areaMatch) {
@@ -645,14 +655,36 @@ jobs:
 
             const allChecksPassed = checks.every((c) => c.pass);
 
-            // Optional free AI deep code review (Gemini 2.5 Flash first, then GitHub Models, then deterministic fallback)
+            // Check CODEOWNERS + maintainers so AI tokens are reserved for external contributors
+            const codeownersSet = new Set();
+            for (const coPath of [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"]) {
+              const rawCo = await fetchFile(owner, repo, coPath, pr.base.ref);
+              if (rawCo) {
+                for (const m of rawCo.matchAll(/@([A-Za-z0-9-]+)(?![A-Za-z0-9-/])/g)) {
+                  codeownersSet.add(m[1].toLowerCase());
+                }
+                break;
+              }
+            }
+            const isMaintainerOrOwner =
+              config.maintainers.some((m) => m.toLowerCase() === author.toLowerCase()) ||
+              codeownersSet.has(author.toLowerCase());
+            const isTestingAuthor = config.ai_testing_authors.some(
+              (m) => m.toLowerCase() === author.toLowerCase()
+            );
+            const shouldRunAi = !config.ai_skip_maintainers || !isMaintainerOrOwner || isTestingAuthor;
+            if (!shouldRunAi) {
+              core.info(`Skipping AI review for maintainer/CODEOWNER @${author} to conserve tokens.`);
+            }
+
+            // Optional free AI deep code review (Gemini 2.5 Pro on complex/risky PRs -> Flash -> GitHub Models -> deterministic)
             let aiSummary = null;
             let aiFileSummaries = {};
             const geminiKey = process.env.GEMINI_API_KEY;
             const modelsToken = process.env.GITHUB_MODELS_TOKEN;
             const aiSystemPrompt = "You are a senior staff engineer reviewing a GitHub Pull Request. Respond ONLY with valid JSON: {\"summary\": \"2 concise technical sentences describing what this PR actually changes and any bounded concerns (no filler, no middots, no em-dashes).\", \"file_summaries\": {\"<path>\": \"1 concise sentence on what changed in this file\"}, \"inline_comments\": [{\"path\": \"<path>\", \"line\": 10, \"category\": \"bug_risk|security|performance|maintainability\", \"title\": \"Short 3-6 word title\", \"body\": \"Actionable explanation and concrete fix.\"}]}. Only include inline_comments for real bugs, security issues, race conditions, or broken logic on added lines (+ lines). Max 5 inline_comments.";
 
-            if ((geminiKey || modelsToken) && files.length > 0 && !isBotAuthor) {
+            if (shouldRunAi && (geminiKey || modelsToken) && files.length > 0 && !isBotAuthor) {
               try {
                 const diffBudget = [];
                 let budgetLeft = geminiKey ? 32000 : 14000;
@@ -668,26 +700,36 @@ jobs:
                   let rawText = null;
 
                   if (geminiKey) {
-                    const gRes = await fetch(
-                      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
-                      {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({
-                          systemInstruction: { parts: [{ text: aiSystemPrompt }] },
-                          contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-                          generationConfig: {
-                            temperature: 0.2,
-                            responseMimeType: "application/json",
-                          },
-                        }),
+                    const usePro = totalChanges >= 150 || touchesSensitiveArea || uniqueSecurity.length > 0;
+                    const geminiModels = usePro
+                      ? ["gemini-2.5-pro", "gemini-2.5-flash"]
+                      : ["gemini-2.5-flash"];
+                    for (const modelName of geminiModels) {
+                      const gRes = await fetch(
+                        `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(geminiKey)}`,
+                        {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({
+                            systemInstruction: { parts: [{ text: aiSystemPrompt }] },
+                            contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+                            generationConfig: {
+                              temperature: 0.2,
+                              responseMimeType: "application/json",
+                            },
+                          }),
+                        }
+                      );
+                      if (gRes.ok) {
+                        const gData = await gRes.json();
+                        rawText = gData.candidates && gData.candidates[0] && gData.candidates[0].content && gData.candidates[0].content.parts && gData.candidates[0].content.parts[0] && gData.candidates[0].content.parts[0].text;
+                        if (rawText) {
+                          core.info(`AI review completed with ${modelName}.`);
+                          break;
+                        }
+                      } else {
+                        core.info(`Gemini (${modelName}) returned HTTP ${gRes.status}; trying next fallback.`);
                       }
-                    );
-                    if (gRes.ok) {
-                      const gData = await gRes.json();
-                      rawText = gData.candidates && gData.candidates[0] && gData.candidates[0].content && gData.candidates[0].content.parts && gData.candidates[0].content.parts[0] && gData.candidates[0].content.parts[0].text;
-                    } else {
-                      core.info(`Gemini API returned HTTP ${gRes.status}; falling back.`);
                     }
                   }
 
