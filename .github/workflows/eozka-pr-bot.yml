@@ -714,19 +714,19 @@ jobs:
                         const genModels = (listData.models || [])
                           .filter((m) => (m.supportedGenerationMethods || []).includes("generateContent"))
                           .map((m) => (m.name || "").replace(/^models\//, ""))
-                          .filter((n) => n.startsWith("gemini-") && !n.includes("lite") && !n.includes("image") && !n.includes("tts") && !n.includes("embedding"));
-                        const proModels = genModels.filter((n) => n.includes("pro")).sort().reverse();
-                        const flashModels = genModels.filter((n) => n.includes("flash")).sort().reverse();
+                          .filter((n) => n.startsWith("gemini-") && !/(lite|image|tts|embedding|robotics|computer-use|customtools|omni|exp)/.test(n));
+                        const stableFlash = genModels.filter((n) => n.includes("flash") && !n.includes("preview")).sort().reverse();
+                        const stablePro = genModels.filter((n) => n.includes("pro") && !n.includes("preview") && n !== "gemini-pro-latest").sort().reverse();
                         const discovered = usePro
-                          ? [...proModels.slice(0, 2), ...flashModels.slice(0, 2)]
-                          : [...flashModels.slice(0, 2), ...proModels.slice(0, 1)];
+                          ? [...stablePro.slice(0, 2), ...stableFlash.slice(0, 3)]
+                          : [...stableFlash.slice(0, 3), ...stablePro.slice(0, 1)];
                         if (discovered.length > 0) {
                           geminiModels = [...new Set([...discovered, ...geminiModels])];
                         }
                       }
                     } catch (_) {}
 
-                    for (const modelName of geminiModels.slice(0, 4)) {
+                    for (const modelName of geminiModels.slice(0, 6)) {
                       const gRes = await fetch(
                         `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(geminiKey)}`,
                         {
