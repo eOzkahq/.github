@@ -106,7 +106,7 @@ jobs:
             if (isCommentEvent) {
               const commentBody = (context.payload.comment.body || "").trim().toLowerCase();
               const isSign = commentBody === SIGN_PHRASE || commentBody.includes(SIGN_PHRASE);
-              const isRecheck = commentBody === "recheck";
+              const isRecheck = commentBody === "recheck" || commentBody === "/recheck";
               if (!isSign && !isRecheck) {
                 core.info("Comment is neither a CLA signature nor a recheck request; skipping.");
                 return;
@@ -274,7 +274,7 @@ jobs:
                 MARKER,
                 `<p align="left">`,
                 `  <img src="https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets/eOzka-Monogram-Badge.svg" width="28" align="absmiddle" alt="eOzka" />`,
-                `  &nbsp;<strong>eOzka Bot · Contributor License Agreement</strong>`,
+                `  &nbsp;<strong>eOzka Bot - Contributor License Agreement</strong>`,
                 `</p>`,
                 ``,
                 `✅ **Thank you, @${prAuthor}!** Your [eOzka CLA](${CLA_DOC_URL}) signature is on file (v${signedEntry.version || "1.0"}). You are cleared to contribute across all public \`eOzkahq\` repositories.`,
@@ -357,7 +357,7 @@ jobs:
               MARKER,
               `<p align="left">`,
               `  <img src="https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets/eOzka-Monogram-Badge.svg" width="28" align="absmiddle" alt="eOzka" />`,
-              `  &nbsp;<strong>eOzka Bot · Contributor License Agreement</strong>`,
+              `  &nbsp;<strong>eOzka Bot - Contributor License Agreement</strong>`,
               `</p>`,
               ``,
               `Welcome, @${prAuthor}! Before we can merge this pull request, please sign the **[eOzka Contributor License Agreement (CLA)](${CLA_DOC_URL})**.`,

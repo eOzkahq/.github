@@ -64,11 +64,18 @@ jobs:
             let pr = context.payload.pull_request;
 
             if (!pr && context.eventName === "issue_comment") {
-              const cBody = (context.payload.comment && context.payload.comment.body || "").toLowerCase();
-              if (!cBody.includes("@eozka-bot review")) {
-                core.info("Comment is not @eozka-bot review; skipping.");
+              const cBody = (context.payload.comment && context.payload.comment.body || "").trim().toLowerCase();
+              const isReviewCmd = cBody === "/review" || cBody.startsWith("/review ") || cBody.includes("@eozka-bot review");
+              if (!isReviewCmd) {
+                core.info("Comment is not a /review command; skipping.");
                 return;
               }
+              await github.rest.reactions.createForIssueComment({
+                owner,
+                repo,
+                comment_id: context.payload.comment.id,
+                content: "eyes",
+              }).catch(() => {});
               const prRes = await github.rest.pulls.get({
                 owner,
                 repo,
@@ -559,8 +566,8 @@ jobs:
               state: allChecksPassed ? "success" : "failure",
               context: "eOzka PR Checks",
               description: allChecksPassed
-                ? `Score ${score}/100 (Grade ${grade}) · Risk: ${mergeRisk}`
-                : `Score ${score}/100 (Grade ${grade}) · Action required`,
+                ? `Score ${score}/100 (Grade ${grade}) | Risk: ${mergeRisk}`
+                : `Score ${score}/100 (Grade ${grade}) | Action required`,
             }).catch((err) => core.warning(`Commit status warning: ${err.message}`));
 
             // Post deduplicated inline PR review comments (Sourcery/CodeRabbit style)
@@ -584,7 +591,7 @@ jobs:
                   pull_number: prNumber,
                   commit_id: pr.head.sha,
                   event: "COMMENT",
-                  body: `**eOzka Bot · Inline Review** found ${toPost.length} item(s) to check:`,
+                  body: `**eOzka Bot - Inline Review** found ${toPost.length} item(s) to check:`,
                   comments: toPost,
                 }).catch((err) => core.warning(`Inline review warning: ${err.message}`));
               }
@@ -608,14 +615,24 @@ jobs:
               advisories.push("Source files modified without test updates");
             }
             const hygieneLine = advisories.length > 0
-              ? `\n- **Advisories:** ${advisories.join(" · ")}`
+              ? `\n- **Advisories:** ${advisories.join(" | ")}`
               : "";
+
+            const healthCircle = score >= 90 ? "🟢" : score >= 75 ? "🟡" : score >= 60 ? "🟠" : "🔴";
+            const effortCircles = "🔵".repeat(effort) + "⚪".repeat(5 - effort);
+            const riskCircle = {
+              Minimal: "🟢",
+              Low: "🟡",
+              Moderate: "🟠",
+              High: "🔴",
+              Critical: "🚨",
+            }[mergeRisk] || "⚪";
 
             const walkthroughBlock = walkthroughRows.length > 0
               ? [
                   ``,
                   `<details>`,
-                  `<summary><strong>Reviewer's Guide · ${files.length} file(s) changed</strong></summary>`,
+                  `<summary><strong>Reviewer's Guide (${files.length} file(s) changed)</strong></summary>`,
                   ``,
                   `| File | Status | Changes & Context |`,
                   `|:---|:---:|:---|`,
@@ -629,24 +646,27 @@ jobs:
               marker,
               `<p align="left">`,
               `  <img src="https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets/eOzka-Monogram-Badge.svg" width="28" align="absmiddle" alt="eOzka" />`,
-              `  &nbsp;<strong>eOzka Bot · PR Triage &amp; Code Review</strong>`,
+              `  &nbsp;<strong>eOzka Bot - PR Triage &amp; Code Review</strong>`,
               `</p>`,
               ``,
               `Hey @${author}! Thanks for contributing to **${owner}/${repo}** (${files.length} file(s), \`+${additions} / -${deletions}\`).`,
+              ``,
+              `| PR Health | Review Effort | Merge Risk |`,
+              `|:---:|:---:|:---:|`,
+              `| ${healthCircle} **${score}/100** (Grade ${grade}) | ${effortCircles} **${effort}/5** | ${riskCircle} **${mergeRisk}** |`,
               ``,
               `| Status | Check | Details |`,
               `|:---:|:---|:---|`,
               checkRows,
               ``,
-              `- **PR Health:** \`${score}/100\` (**Grade ${grade}**) · **Review Effort:** \`${effort}/5\` · **Merge Risk:** \`${mergeRisk}\``,
               `- **Labels:** ${labelsDisplay || "_None_"}`,
               `- **Assigned:** ${assigneesDisplay}${hygieneLine}`,
               walkthroughBlock,
               allChecksPassed
                 ? claSigned
-                  ? `\nEverything looks clean and ready for maintainer review. *(Comment \`@eozka-bot review\` anytime to re-run.)*`
+                  ? `\nEverything looks clean and ready for maintainer review. Comment \`/review\` anytime to re-run.`
                   : `\nPlease sign the CLA below so a maintainer can be assigned.`
-                : `\n> **Tip:** Fix the failed check(s) above and eOzka Bot will re-check automatically.`,
+                : `\n> **Tip:** Fix the failed check(s) above and comment \`/review\` to re-check.`,
             ].join("\n");
 
             const comments = await github.paginate(github.rest.issues.listComments, {
