@@ -400,9 +400,10 @@ jobs:
               desiredLabels.add("status:merge-conflict");
             }
 
-            // Check up to 20 other open PRs for overlapping changed files
+            // Check up to 20 other open PRs for overlapping changed files (and reuse list for load-balanced assignment)
             const prFileSet = new Set(filenames);
             const overlappingPRs = [];
+            let openPRsList = [];
             try {
               const { data: openPRs } = await github.rest.pulls.list({
                 owner,
@@ -410,7 +411,8 @@ jobs:
                 state: "open",
                 per_page: 25,
               });
-              const candidates = openPRs.filter((p) => p.number !== prNumber).slice(0, 20);
+              openPRsList = openPRs || [];
+              const candidates = openPRsList.filter((p) => p.number !== prNumber).slice(0, 20);
               for (const other of candidates) {
                 try {
                   const { data: otherFiles } = await github.rest.pulls.listFiles({
@@ -488,11 +490,30 @@ jobs:
             }
 
             const eligibleMaintainers = config.maintainers.filter((m) => m.toLowerCase() !== author.toLowerCase());
+            // Load-balance across open PRs (fewest active assignments/reviews first, round-robin tie-break)
+            const openLoad = new Map(eligibleMaintainers.map((m) => [m.toLowerCase(), 0]));
+            for (const op of openPRsList) {
+              if (op.number === prNumber) continue;
+              const seen = new Set();
+              for (const a of (op.assignees || [])) seen.add(a.login.toLowerCase());
+              for (const r of (op.requested_reviewers || [])) seen.add(r.login.toLowerCase());
+              for (const login of seen) {
+                if (openLoad.has(login)) openLoad.set(login, openLoad.get(login) + 1);
+              }
+            }
+            const nMaint = eligibleMaintainers.length;
+            const balancedMaintainers = eligibleMaintainers
+              .map((m, idx) => ({
+                login: m,
+                load: openLoad.get(m.toLowerCase()) || 0,
+                tie: nMaint > 0 ? ((idx - (prNumber % nMaint) + nMaint) % nMaint) : idx,
+              }))
+              .sort((a, b) => (a.load - b.load) || (a.tie - b.tie))
+              .map((x) => x.login);
+
             const assignedList = (pr.assignees || []).map((a) => a.login);
-            if (claSigned && assignedList.length === 0 && eligibleMaintainers.length > 0) {
-              const offset = prNumber % eligibleMaintainers.length;
-              const rotated = [...eligibleMaintainers.slice(offset), ...eligibleMaintainers.slice(0, offset)];
-              const pickAssignees = rotated.slice(0, config.max_assignees);
+            if (claSigned && assignedList.length === 0 && balancedMaintainers.length > 0) {
+              const pickAssignees = balancedMaintainers.slice(0, config.max_assignees);
               try {
                 await github.rest.issues.addAssignees({
                   owner,
@@ -507,8 +528,8 @@ jobs:
             }
 
             const existingReviewers = (pr.requested_reviewers || []).map((r) => r.login);
-            if (claSigned && existingReviewers.length === 0 && eligibleMaintainers.length > 0 && !pr.draft) {
-              const pickReviewers = eligibleMaintainers.slice(0, config.max_reviewers);
+            if (claSigned && existingReviewers.length === 0 && balancedMaintainers.length > 0 && !pr.draft) {
+              const pickReviewers = balancedMaintainers.slice(0, config.max_reviewers);
               try {
                 await github.rest.pulls.requestReviewers({
                   owner,
