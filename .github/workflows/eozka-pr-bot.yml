@@ -495,7 +495,6 @@ jobs:
             for (const op of openPRsList) {
               if (op.number === prNumber) continue;
               const seen = new Set();
-              for (const a of (op.assignees || [])) seen.add(a.login.toLowerCase());
               for (const r of (op.requested_reviewers || [])) seen.add(r.login.toLowerCase());
               for (const login of seen) {
                 if (openLoad.has(login)) openLoad.set(login, openLoad.get(login) + 1);
@@ -511,19 +510,19 @@ jobs:
               .sort((a, b) => (a.load - b.load) || (a.tie - b.tie))
               .map((x) => x.login);
 
+            // PR author is the PR assignee; load-balanced maintainers are requested as reviewers
             const assignedList = (pr.assignees || []).map((a) => a.login);
-            if (claSigned && assignedList.length === 0 && balancedMaintainers.length > 0) {
-              const pickAssignees = balancedMaintainers.slice(0, config.max_assignees);
+            if (assignedList.length === 0 && author && pr.user.type !== "Bot" && !author.endsWith("[bot]")) {
               try {
                 await github.rest.issues.addAssignees({
                   owner,
                   repo,
                   issue_number: prNumber,
-                  assignees: pickAssignees,
+                  assignees: [author],
                 });
-                assignedList.push(...pickAssignees);
+                assignedList.push(author);
               } catch (err) {
-                core.warning(`Could not assign ${pickAssignees.join(", ")}: ${err.message}`);
+                core.warning(`Could not assign PR author ${author}: ${err.message}`);
               }
             }
 

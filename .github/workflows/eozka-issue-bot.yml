@@ -131,37 +131,7 @@ jobs:
               await github.rest.issues.addLabels({ owner, repo, issue_number: issue.number, labels: toAdd });
             }
 
-            // Assign maintainer only for external contributor issues (skip auto-assign for maintainers/CODEOWNERS)
-            if (!isMaintainer && (issue.assignees || []).length === 0) {
-              const eligible = maintainers.filter((m) => m.toLowerCase() !== author.toLowerCase());
-              if (eligible.length > 0) {
-                const openLoad = new Map(eligible.map((m) => [m.toLowerCase(), 0]));
-                try {
-                  const { data: openIssues } = await github.rest.issues.listForRepo({
-                    owner, repo, state: "open", per_page: 50,
-                  });
-                  for (const oi of (openIssues || [])) {
-                    if (oi.pull_request || oi.number === issue.number) continue;
-                    for (const a of (oi.assignees || [])) {
-                      const k = a.login.toLowerCase();
-                      if (openLoad.has(k)) openLoad.set(k, openLoad.get(k) + 1);
-                    }
-                  }
-                } catch (_) {}
-                const nElig = eligible.length;
-                const picked = eligible
-                  .map((m, idx) => ({
-                    login: m,
-                    load: openLoad.get(m.toLowerCase()) || 0,
-                    tie: (idx - (issue.number % nElig) + nElig) % nElig,
-                  }))
-                  .sort((a, b) => (a.load - b.load) || (a.tie - b.tie))[0].login;
-
-                await github.rest.issues.addAssignees({
-                  owner, repo, issue_number: issue.number, assignees: [picked],
-                }).catch(() => {});
-              }
-            }
+            // Issues stay unassigned on open; maintainers assign after a contributor claims via comment.
 
             // Post single triage/welcome comment if opened
             if (context.payload.action === "opened") {
