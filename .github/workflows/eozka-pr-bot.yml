@@ -28,7 +28,8 @@ jobs:
     if: >
       github.event_name == 'pull_request_target' ||
       github.event_name == 'pull_request' ||
-      github.event_name == 'workflow_run'
+      github.event_name == 'workflow_run' ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request != null)
     runs-on: ubuntu-latest
     steps:
       - name: Check eOzka Bot App Secrets
@@ -61,6 +62,20 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             let pr = context.payload.pull_request;
+
+            if (!pr && context.eventName === "issue_comment") {
+              const cBody = (context.payload.comment && context.payload.comment.body || "").toLowerCase();
+              if (!cBody.includes("@eozka-bot review")) {
+                core.info("Comment is not @eozka-bot review; skipping.");
+                return;
+              }
+              const prRes = await github.rest.pulls.get({
+                owner,
+                repo,
+                pull_number: context.payload.issue.number,
+              });
+              pr = prRes.data;
+            }
 
             if (!pr && context.eventName === "workflow_run") {
               const wfRun = context.payload.workflow_run;
@@ -379,10 +394,15 @@ jobs:
               detail: pr.draft ? "Marked as Draft (reviewers paused until ready)" : "Ready for review",
             });
 
-            // Fork-safe in-memory diff security & hygiene scan
+            // Fork-safe in-memory diff security, hygiene, walkthrough & inline review scan
             const secretFindings = [];
             const securityFindings = [];
             const hygieneWarnings = [];
+            const inlineFindings = [];
+            const walkthroughRows = [];
+            let hasSourceChanges = false;
+            let hasTestChanges = false;
+            let touchesSensitiveArea = false;
 
             const secretRegexes = [
               { label: "Private key block", re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/ },
@@ -391,49 +411,98 @@ jobs:
               { label: "Hardcoded credential", re: /\b(?:api_key|secret_key|private_key|access_token|password)\s*[:=]\s*["'](?![<\s*]|example|changeme|your_|placeholder)[^"'\s]{10,}["']/i },
             ];
             const securityRegexes = [
-              { label: "Piped remote script (`curl|wget ... | sh/bash`)", re: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:ba)?sh\b/ },
-              { label: "World-writable permissions (`chmod 777`)", re: /\bchmod\s+(?:-R\s+)?777\b/ },
-              { label: "Dynamic code execution (`eval` / `new Function`)", re: /\b(?:eval\s*\(|new\s+Function\s*\()/ },
-              { label: "Unsafe DOM injection (`innerHTML` / `dangerouslySetInnerHTML`)", re: /(?:dangerouslySetInnerHTML|\.innerHTML\s*=)/ },
-              { label: "Shell injection risk (`shell=True`)", re: /shell\s*=\s*True/ },
+              { label: "Piped remote script (`curl|wget ... | sh/bash`)", re: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:ba)?sh\b/, advice: "Download the script first, verify its checksum/contents, and then execute." },
+              { label: "World-writable permissions (`chmod 777`)", re: /\bchmod\s+(?:-R\s+)?777\b/, advice: "Use least-privilege permissions such as `755` or `644`." },
+              { label: "Dynamic code execution (`eval` / `new Function`)", re: /\b(?:eval\s*\(|new\s+Function\s*\()/, advice: "Avoid `eval` / `new Function`; use a safe parser or explicit mapping." },
+              { label: "Unsafe DOM injection (`innerHTML` / `dangerouslySetInnerHTML`)", re: /(?:dangerouslySetInnerHTML|\.innerHTML\s*=)/, advice: "Sanitize HTML or use `textContent` / safe JSX rendering." },
+              { label: "Shell injection risk (`shell=True`)", re: /shell\s*=\s*True/, advice: "Pass an argument array with `shell=False` instead." },
             ];
 
             for (const f of files) {
               const fname = f.filename || "";
               const isDocOrTest = /\.(md|txt|rst)$/i.test(fname) || /(^|\/)(test|tests|__tests__|spec)\//i.test(fname);
+              const isTestFile = /(^|\/)(test|tests|__tests__|spec)\//i.test(fname) || /\.(test|spec)\.[^.]+$/i.test(fname);
+              const isSourceFile = /\.(ts|tsx|js|jsx|py|go|rs|java|cs|sh|ps1)$/i.test(fname) && !isTestFile;
+              if (isTestFile) hasTestChanges = true;
+              if (isSourceFile) hasSourceChanges = true;
+              if (/(\.github\/workflows\/|auth|security|dockerfile|package\.json|requirements\.txt|go\.mod)/i.test(fname)) {
+                touchesSensitiveArea = true;
+              }
+
               const isEnvFile = /(^|\/)\.env(\.[^.]+)?$/i.test(fname) && !/\.(example|sample|template)$/i.test(fname);
               const isKeyFile = /\.(pem|key|p12|pfx)$/i.test(fname);
               if (isEnvFile || isKeyFile) {
                 secretFindings.push(`Sensitive file committed: \`${fname}\``);
               }
-              if (!f.patch) continue;
-              const addedLines = f.patch
-                .split(/\r?\n/)
-                .filter((l) => l.startsWith("+") && !l.startsWith("+++"))
-                .map((l) => l.slice(1));
 
-              for (const line of addedLines) {
-                for (const sr of secretRegexes) {
-                  if (sr.re.test(line)) {
-                    secretFindings.push(`${sr.label} in \`${fname}\``);
+              const hunkContexts = [];
+              if (f.patch) {
+                let rightLine = 0;
+                for (const rawLine of f.patch.split(/\r?\n/)) {
+                  const hunkMatch = rawLine.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/);
+                  if (hunkMatch) {
+                    rightLine = parseInt(hunkMatch[1], 10);
+                    const ctx = (hunkMatch[2] || "").trim();
+                    if (ctx) hunkContexts.push(ctx.slice(0, 48));
+                    continue;
                   }
-                }
-                if (!isDocOrTest) {
-                  for (const sec of securityRegexes) {
-                    if (sec.re.test(line)) {
-                      securityFindings.push(`${sec.label} in \`${fname}\``);
+                  if (rawLine.startsWith("-") && !rawLine.startsWith("---")) continue;
+                  if (rawLine.startsWith("+") && !rawLine.startsWith("+++")) {
+                    const line = rawLine.slice(1);
+                    for (const sr of secretRegexes) {
+                      if (sr.re.test(line)) {
+                        secretFindings.push(`${sr.label} in \`${fname}\``);
+                        inlineFindings.push({
+                          path: fname,
+                          line: rightLine,
+                          body: `**issue (secret):** ${sr.label} detected on this line. Remove the credential and rotate it if already pushed.`,
+                        });
+                      }
                     }
-                  }
-                  if (/\b(?:debugger;|pdb\.set_trace\(|console\.log\()/.test(line)) {
-                    hygieneWarnings.push(`Debug statement in \`${fname}\``);
-                  }
-                  if (/\b(?:TODO|FIXME|HACK)\b/.test(line)) {
-                    hygieneWarnings.push(`Leftover TODO/FIXME in \`${fname}\``);
+                    if (!isDocOrTest) {
+                      for (const sec of securityRegexes) {
+                        if (sec.re.test(line)) {
+                          securityFindings.push(`${sec.label} in \`${fname}\``);
+                          inlineFindings.push({
+                            path: fname,
+                            line: rightLine,
+                            body: `**issue (security):** ${sec.label}. ${sec.advice}`,
+                          });
+                        }
+                      }
+                      if (/\b(?:debugger;|pdb\.set_trace\()/.test(line)) {
+                        hygieneWarnings.push(`Debug statement in \`${fname}\``);
+                        inlineFindings.push({
+                          path: fname,
+                          line: rightLine,
+                          body: `**nitpick (hygiene):** Remove leftover debug breakpoint before merging.\n\`\`\`suggestion\n\`\`\``,
+                        });
+                      } else if (/\bconsole\.log\(/.test(line)) {
+                        hygieneWarnings.push(`Debug log in \`${fname}\``);
+                      }
+                      if (/\b(?:TODO|FIXME|HACK)\b/.test(line)) {
+                        hygieneWarnings.push(`Leftover TODO/FIXME in \`${fname}\``);
+                      }
+                    }
+                    if (fname.startsWith(".github/workflows/") && /\$\{\{\s*github\.event\.(?:issue|pull_request|comment)\./.test(line)) {
+                      securityFindings.push(`Untrusted \`github.event.*\` interpolation in workflow \`${fname}\``);
+                      inlineFindings.push({
+                        path: fname,
+                        line: rightLine,
+                        body: `**issue (security):** Avoid interpolating untrusted \`github.event.*\` directly inside \`run:\`; pass it through an \`env:\` variable first.`,
+                      });
+                    }
+                    rightLine += 1;
+                  } else if (!rawLine.startsWith("\\")) {
+                    rightLine += 1;
                   }
                 }
-                if (fname.startsWith(".github/workflows/") && /\$\{\{\s*github\.event\.(?:issue|pull_request|comment)\./.test(line)) {
-                  securityFindings.push(`Untrusted \`github.event.*\` interpolation in workflow \`${fname}\``);
-                }
+              }
+
+              if (walkthroughRows.length < 25) {
+                const uniqueCtx = [...new Set(hunkContexts)].slice(0, 2).join(", ");
+                const ctxText = uniqueCtx ? ` (\`${uniqueCtx}\`)` : "";
+                walkthroughRows.push(`| \`${fname}\` | ${f.status} | \`+${f.additions} / -${f.deletions}\`${ctxText} |`);
               }
             }
 
@@ -457,7 +526,7 @@ jobs:
                 : uniqueSecurity.slice(0, 3).join("; "),
             });
 
-            // Compute PR Health Score (0-100)
+            // Compute PR Health Score (0-100), Review Effort (1-5), and Merge Risk
             let score = 100;
             if (!titlePass) score -= 15;
             if (!bodyPass) score -= 15;
@@ -467,6 +536,18 @@ jobs:
             if (totalChanges >= 500) score -= 5;
             score = Math.max(0, score);
             const grade = score >= 90 ? "A" : score >= 75 ? "B" : score >= 60 ? "C" : score >= 40 ? "D" : "F";
+
+            let effort = 1;
+            if (totalChanges >= 500 || files.length >= 15) effort = 5;
+            else if (totalChanges >= 200 || files.length >= 8) effort = 4;
+            else if (totalChanges >= 50 || files.length >= 4) effort = 3;
+            else if (totalChanges >= 15) effort = 2;
+
+            let mergeRisk = "Minimal";
+            if (uniqueSecrets.length > 0) mergeRisk = "Critical";
+            else if (uniqueSecurity.length > 0) mergeRisk = "High";
+            else if (touchesSensitiveArea || totalChanges >= 300) mergeRisk = "Moderate";
+            else if (hasSourceChanges && !hasTestChanges) mergeRisk = "Low";
 
             const allChecksPassed = checks.every((c) => c.pass);
 
@@ -478,11 +559,38 @@ jobs:
               state: allChecksPassed ? "success" : "failure",
               context: "eOzka PR Checks",
               description: allChecksPassed
-                ? `Score ${score}/100 (Grade ${grade}) - All checks passed`
-                : `Score ${score}/100 (Grade ${grade}) - Action required`,
+                ? `Score ${score}/100 (Grade ${grade}) · Risk: ${mergeRisk}`
+                : `Score ${score}/100 (Grade ${grade}) · Action required`,
             }).catch((err) => core.warning(`Commit status warning: ${err.message}`));
 
-            // 6. Post or update single eOzka Bot triage comment
+            // Post deduplicated inline PR review comments (Sourcery/CodeRabbit style)
+            if (inlineFindings.length > 0) {
+              const existingInline = await github.paginate(github.rest.pulls.listReviewComments, {
+                owner,
+                repo,
+                pull_number: prNumber,
+                per_page: 100,
+              }).catch(() => []);
+              const existingKeys = new Set(
+                existingInline.map((c) => `${c.path}:${c.line || c.original_line}:${(c.body || "").slice(0, 40)}`)
+              );
+              const toPost = inlineFindings
+                .filter((item) => item.line > 0 && !existingKeys.has(`${item.path}:${item.line}:${item.body.slice(0, 40)}`))
+                .slice(0, 10);
+              if (toPost.length > 0) {
+                await github.rest.pulls.createReview({
+                  owner,
+                  repo,
+                  pull_number: prNumber,
+                  commit_id: pr.head.sha,
+                  event: "COMMENT",
+                  body: `**eOzka Bot · Inline Review** found ${toPost.length} item(s) to check:`,
+                  comments: toPost,
+                }).catch((err) => core.warning(`Inline review warning: ${err.message}`));
+              }
+            }
+
+            // 6. Post or update single eOzka Bot triage & walkthrough comment
             const marker = "<!-- eozka-pr-bot:triage -->";
             const checkRows = checks
               .map((c) => `| ${c.pass ? "✅" : "❌"} | **${c.name}** | ${c.detail} |`)
@@ -495,15 +603,33 @@ jobs:
                 ? assignedList.map((a) => `@${a}`).join(", ")
                 : "_Unassigned_";
 
-            const hygieneLine = uniqueHygiene.length > 0
-              ? `\n- **Advisories:** ${uniqueHygiene.slice(0, 3).join(", ")}`
+            const advisories = [...uniqueHygiene.slice(0, 3)];
+            if (hasSourceChanges && !hasTestChanges) {
+              advisories.push("Source files modified without test updates");
+            }
+            const hygieneLine = advisories.length > 0
+              ? `\n- **Advisories:** ${advisories.join(" · ")}`
+              : "";
+
+            const walkthroughBlock = walkthroughRows.length > 0
+              ? [
+                  ``,
+                  `<details>`,
+                  `<summary><strong>Reviewer's Guide · ${files.length} file(s) changed</strong></summary>`,
+                  ``,
+                  `| File | Status | Changes & Context |`,
+                  `|:---|:---:|:---|`,
+                  ...walkthroughRows,
+                  files.length > 25 ? `\n_Showing first 25 of ${files.length} files._` : "",
+                  `</details>`,
+                ].filter(Boolean).join("\n")
               : "";
 
             const commentBody = [
               marker,
               `<p align="left">`,
               `  <img src="https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets/eOzka-Monogram-Badge.svg" width="28" align="absmiddle" alt="eOzka" />`,
-              `  &nbsp;<strong>eOzka Bot · PR Triage &amp; Checks</strong>`,
+              `  &nbsp;<strong>eOzka Bot · PR Triage &amp; Code Review</strong>`,
               `</p>`,
               ``,
               `Hey @${author}! Thanks for contributing to **${owner}/${repo}** (${files.length} file(s), \`+${additions} / -${deletions}\`).`,
@@ -512,12 +638,13 @@ jobs:
               `|:---:|:---|:---|`,
               checkRows,
               ``,
-              `- **PR Health:** \`${score}/100\` (**Grade ${grade}**)`,
+              `- **PR Health:** \`${score}/100\` (**Grade ${grade}**) · **Review Effort:** \`${effort}/5\` · **Merge Risk:** \`${mergeRisk}\``,
               `- **Labels:** ${labelsDisplay || "_None_"}`,
               `- **Assigned:** ${assigneesDisplay}${hygieneLine}`,
+              walkthroughBlock,
               allChecksPassed
                 ? claSigned
-                  ? `\nEverything looks clean and ready for maintainer review.`
+                  ? `\nEverything looks clean and ready for maintainer review. *(Comment \`@eozka-bot review\` anytime to re-run.)*`
                   : `\nPlease sign the CLA below so a maintainer can be assigned.`
                 : `\n> **Tip:** Fix the failed check(s) above and eOzka Bot will re-check automatically.`,
             ].join("\n");
