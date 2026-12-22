@@ -677,12 +677,42 @@ jobs:
               core.info(`Skipping AI review for maintainer/CODEOWNER @${author} to conserve tokens.`);
             }
 
-            // Optional free AI deep code review (Gemini 2.5 Pro on complex/risky PRs -> Flash -> GitHub Models -> deterministic)
-            let aiSummary = null;
+            // Humanizer post-processor (blader/humanizer style: no em-dashes, middots, or AI filler)
+            function humanizeText(text) {
+              if (!text) return "";
+              return String(text)
+                .replace(/\s*[—–]\s*/g, " - ")
+                .replace(/\s*·\s*/g, " | ")
+                .replace(/\b(?:Additionally|Furthermore|Moreover|Notably|Importantly),\s+/gi, "")
+                .replace(/\bIt is worth noting that\s+/gi, "")
+                .replace(/\bleverages\b/gi, "uses")
+                .replace(/\bleverage\b/gi, "use")
+                .replace(/\brobust\b/gi, "solid")
+                .replace(/\bseamless\b/gi, "smooth")
+                .replace(/\bseamlessly\b/gi, "smoothly")
+                .replace(/\bcomprehensive\b/gi, "full")
+                .replace(/\bpivotal\b/gi, "key")
+                .replace(/\bcrucial\b/gi, "important")
+                .replace(/\bvital\b/gi, "essential")
+                .replace(/\s{2,}/g, " ")
+                .trim();
+            }
+
+            // Optional free AI deep code review (Gemini Pro/Flash -> GitHub Models -> deterministic)
+            let aiSummaryBullets = null;
             let aiFileSummaries = {};
             const geminiKey = process.env.GEMINI_API_KEY;
             const modelsToken = process.env.GITHUB_MODELS_TOKEN;
-            const aiSystemPrompt = "You are a senior staff engineer reviewing a GitHub Pull Request. Respond ONLY with valid JSON: {\"summary\": \"Write a thorough, professional 4-5 sentence technical PR summary covering: (1) core purpose and what changed, (2) key files/components and how they interact, (3) edge cases, security, or operational impact, and (4) any bounded concerns or verification notes (no fluff, no middots, no em-dashes).\", \"file_summaries\": {\"<path>\": \"1-2 concise technical sentences on what changed in this file\"}, \"inline_comments\": [{\"path\": \"<path>\", \"line\": 10, \"category\": \"bug_risk|security|performance|maintainability\", \"title\": \"Short 3-6 word title\", \"body\": \"Actionable explanation and concrete fix.\"}]}. Only include inline_comments for real bugs, security issues, race conditions, or broken logic on added lines (+ lines). Max 5 inline_comments.";
+            const aiSystemPrompt = [
+              "You are a senior engineer writing a pull request review.",
+              "Respond ONLY with valid JSON matching this schema:",
+              "{",
+              "  \"summary_bullets\": [\"4 to 5 concise, direct bullet points (1 sentence each). Cover: (1) core goal, (2) files/components changed, (3) edge cases or security/operational impact, (4) test/verification state, (5) any open note or next step.\"],",
+              "  \"file_summaries\": {\"<path>\": \"1 concise technical sentence on what changed in this file\"},",
+              "  \"inline_comments\": [{\"path\": \"<path>\", \"line\": 10, \"category\": \"bug_risk|security|performance|maintainability\", \"title\": \"Short 3-6 word title\", \"body\": \"Actionable explanation and concrete fix.\"}]",
+              "}",
+              "STRICT WRITING RULES: Write like a real engineer, plain and direct. NEVER use em-dashes, en-dashes, or middots. NEVER use AI buzzwords (delve, tapestry, pivotal, seamless, robust, leverage, comprehensive, foster, underscore, harness, elevate, meticulous, notably, furthermore, additionally, moreover, crucial, vital). Only include inline_comments for real bugs, security flaws, or broken logic on + lines (max 5).",
+            ].join(" ");
 
             if (shouldRunAi && (geminiKey || modelsToken) && files.length > 0 && !isBotAuthor) {
               try {
@@ -793,21 +823,32 @@ jobs:
 
                   if (rawText) {
                     const parsed = JSON.parse(rawText);
-                    if (parsed.summary && typeof parsed.summary === "string") {
-                      aiSummary = parsed.summary.trim();
+                    if (Array.isArray(parsed.summary_bullets) && parsed.summary_bullets.length > 0) {
+                      aiSummaryBullets = parsed.summary_bullets
+                        .map((b) => humanizeText(String(b).replace(/^[-*•]\s*/, "")))
+                        .filter(Boolean)
+                        .slice(0, 6);
+                    } else if (parsed.summary && typeof parsed.summary === "string") {
+                      aiSummaryBullets = parsed.summary
+                        .split(/(?<=[.!?])\s+/)
+                        .map((s) => humanizeText(s))
+                        .filter(Boolean)
+                        .slice(0, 5);
                     }
                     if (parsed.file_summaries && typeof parsed.file_summaries === "object") {
-                      aiFileSummaries = parsed.file_summaries;
+                      for (const [k, v] of Object.entries(parsed.file_summaries)) {
+                        aiFileSummaries[k] = humanizeText(v);
+                      }
                     }
                     if (Array.isArray(parsed.inline_comments)) {
                       for (const ic of parsed.inline_comments.slice(0, 5)) {
                         if (ic && ic.path && Number.isInteger(ic.line) && ic.line > 0 && ic.body) {
                           const cat = ic.category || "bug_risk";
-                          const title = ic.title ? `${ic.title} - ` : "";
+                          const title = ic.title ? `${humanizeText(ic.title)} - ` : "";
                           inlineFindings.push({
                             path: ic.path,
                             line: ic.line,
-                            body: `**issue (${cat}):** ${title}${ic.body}`,
+                            body: `**issue (${cat}):** ${title}${humanizeText(ic.body)}`,
                           });
                         }
                       }
@@ -943,7 +984,21 @@ jobs:
             }
 
             const activeCategories = Object.entries(categoryBuckets).filter(([, items]) => items.length > 0);
-            const riskNarrative = aiSummary || extractedNotes.join(" ");
+            const fallbackBullets = [
+              `Updates ${files.length} file(s) (+${additions} / -${deletions}) across ${activeCategories.map(([c]) => c).join(", ") || "the repository"}.`,
+              ...extractedNotes.slice(0, 2),
+              uniqueSecrets.length === 0 && uniqueSecurity.length === 0
+                ? "Static secret and security scans passed with zero findings."
+                : `Flagged ${uniqueSecrets.length} secret finding(s) and ${uniqueSecurity.length} security pattern(s) to fix before merge.`,
+              hasSourceChanges && !hasTestChanges
+                ? "Source files changed without test updates; verify test coverage before merging."
+                : `All ${passedCount} of ${checks.length} pre-merge checks passed (PR Health ${score}/100, Risk ${riskLevel}/5).`,
+            ].slice(0, 5);
+
+            const summaryBullets = (aiSummaryBullets && aiSummaryBullets.length >= 3)
+              ? aiSummaryBullets
+              : fallbackBullets.map((b) => humanizeText(b));
+            const riskNarrative = summaryBullets.map((b) => `- ${b}`).join("\n");
 
             const groupedWalkthrough = activeCategories
               .map(([cat, items]) => `**${cat}**\n${items.join("\n")}`)
