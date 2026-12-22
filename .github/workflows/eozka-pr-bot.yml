@@ -833,6 +833,8 @@ jobs:
             ].join("\n");
 
             const baseAsset = "https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets";
+            const secSvg = (uniqueSecrets.length === 0 && uniqueSecurity.length === 0) ? "sec-pass.svg" : "sec-fail.svg";
+            const secText = (uniqueSecrets.length === 0 && uniqueSecurity.length === 0) ? "Clean" : `${uniqueSecrets.length + uniqueSecurity.length} alert(s)`;
             const commentBody = [
               marker,
               `<p align="left">`,
@@ -841,18 +843,17 @@ jobs:
               `</p>`,
               ``,
               `<p align="left">`,
-              `  <img src="${baseAsset}/risk-${riskLevel}.svg" width="44" align="left" alt="Risk ${riskLevel}/5" />`,
-              `  <strong>${mergeRisk} merge risk</strong><br/>`,
-              `  <sub>Level ${riskLevel} of 5</sub>`,
-              `</p>`,
-              `<br clear="left"/>`,
-              ``,
-              `<p align="left">`,
-              `  <img src="${baseAsset}/effort-${effort}.svg" width="38" align="absmiddle" alt="Effort ${effort}/5" />`,
-              `  &nbsp;<strong>Review Effort:</strong> ${effort}/5`,
+              `  <img src="${baseAsset}/risk-${riskLevel}.svg" width="52" align="absmiddle" alt="Risk ${riskLevel}/5" />`,
+              `  &nbsp;<strong>Risk:</strong> ${mergeRisk} (${riskLevel}/5)`,
               `  &nbsp;&nbsp;&nbsp;`,
-              `  <img src="${baseAsset}/health-${grade.toLowerCase()}.svg" width="38" align="absmiddle" alt="Health ${score}/100" />`,
-              `  &nbsp;<strong>PR Health:</strong> ${score}/100 (Grade ${grade})`,
+              `  <img src="${baseAsset}/effort-${effort}.svg" width="52" align="absmiddle" alt="Effort ${effort}/5" />`,
+              `  &nbsp;<strong>Effort:</strong> ${effort}/5`,
+              `  &nbsp;&nbsp;&nbsp;`,
+              `  <img src="${baseAsset}/health-${grade.toLowerCase()}.svg" width="52" align="absmiddle" alt="Health ${score}/100" />`,
+              `  &nbsp;<strong>Health:</strong> ${score}/100`,
+              `  &nbsp;&nbsp;&nbsp;`,
+              `  <img src="${baseAsset}/${secSvg}" width="52" align="absmiddle" alt="Security ${secText}" />`,
+              `  &nbsp;<strong>Security:</strong> ${secText}`,
               `</p>`,
               ``,
               riskNarrative,
