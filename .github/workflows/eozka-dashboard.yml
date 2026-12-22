@@ -209,8 +209,12 @@ jobs:
               `### PRs Waiting on Authors (${prAuth.length})`,
               ...formatPrTable(prAuth),
               ``,
-              `### Open Issues (${issueRows.length})`,
+              `<details>`,
+              `<summary><strong>Open Issues (${issueRows.length})</strong></summary>`,
+              ``,
               ...formatIssueTable(issueRows),
+              ``,
+              `</details>`,
             ].join("\n");
 
             const existingIssues = await github.paginate(github.rest.issues.listForRepo, {
