@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 76" width="460" height="76">
+  <defs>
+    <linearGradient id="eozkaGold" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#211a57" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#d4b23c" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#211a57" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="barClip">
+      <rect x="76" y="54" width="360" height="6" rx="3"/>
+    </clipPath>
+  </defs>
+  <rect x="2" y="2" width="456" height="72" rx="14" fill="#211a57" stroke="#d4b23c" stroke-width="2"/>
+  <circle cx="40" cy="38" r="20" fill="#ffffff"/>
+  <circle cx="40" cy="38" r="18" fill="none" stroke="#d4b23c" stroke-width="2" stroke-dasharray="28 16">
+    <animateTransform attributeName="transform" type="rotate" from="0 40 38" to="360 40 38" dur="2.2s" repeatCount="indefinite"/>
+  </circle>
+  <text x="40" y="43" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="14" font-weight="800" fill="#211a57">eO</text>
+  <text x="76" y="29" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="13" font-weight="700" letter-spacing="1.5" fill="#d4b23c">AUGMENTING SENTIENT</text>
+  <text x="76" y="46" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-size="12" fill="#e2e8f0">eOzka Bot is reviewing diff, security, and checks...</text>
+  <rect x="76" y="54" width="360" height="6" rx="3" fill="#312878"/>
+  <g clip-path="url(#barClip)">
+    <rect x="-80" y="54" width="160" height="6" rx="3" fill="url(#eozkaGold)">
+      <animate attributeName="x" from="-160" to="440" dur="1.6s" repeatCount="indefinite"/>
+    </rect>
+  </g>
+</svg>
