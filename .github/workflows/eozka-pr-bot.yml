@@ -21,7 +21,6 @@ permissions:
   issues: write
   pull-requests: write
   statuses: write
-  models: read
 
 jobs:
   pr-triage:
@@ -274,6 +273,29 @@ jobs:
               desiredLabels.add("status:draft");
             }
 
+            // Detect AI / automated PRs (bombshell-dev/automation detect-agent pattern)
+            const aiAgentRe = /\b(claude|codex|copilot|cursor|devin|aider|sweep|gemini|renovate|dependabot)\b/i;
+            const headRef = (pr.head && pr.head.ref) || "";
+            let isAiAssisted = isBotAuthor || /^(claude|codex|copilot|devin|aider|sweep|dependabot|renovate)\//i.test(headRef);
+            if (!isAiAssisted) {
+              const commits = await github.paginate(github.rest.pulls.listCommits, {
+                owner,
+                repo,
+                pull_number: prNumber,
+                per_page: 50,
+              }).catch(() => []);
+              for (const c of commits) {
+                const msg = (c.commit && c.commit.message) || "";
+                if (/co-authored-by:.*(?:claude|copilot|codex|gemini|cursor|devin|aider|anthropic|openai)/i.test(msg)) {
+                  isAiAssisted = true;
+                  break;
+                }
+              }
+            }
+            if (isAiAssisted) {
+              desiredLabels.add("ai-assisted");
+            }
+
             // Curated label colors
             const labelColors = {
               "size/XS": "0e8a16",
@@ -282,6 +304,7 @@ jobs:
               "size/L": "d93f0b",
               "size/XL": "b60205",
               "status:draft": "6e7781",
+              "ai-assisted": "8957e5",
             };
             function colorForLabel(name) {
               if (labelColors[name]) return labelColors[name];
