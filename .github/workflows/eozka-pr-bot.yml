@@ -122,6 +122,45 @@ jobs:
             const prNumber = pr.number;
             const author = pr.user.login;
             const isBotAuthor = pr.user.type === "Bot" || author.endsWith("[bot]");
+            const marker = "<!-- eozka-pr-bot:triage -->";
+            const baseAsset = "https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets";
+
+            // Post or update animated scanning placeholder immediately so contributor sees live progress
+            let triageCommentId = null;
+            try {
+              const existingComments = await github.paginate(github.rest.issues.listComments, {
+                owner,
+                repo,
+                issue_number: prNumber,
+                per_page: 100,
+              });
+              const existing = existingComments.find((c) => c.body && c.body.includes(marker));
+              const scanningBody = [
+                marker,
+                `<p align="left">`,
+                `  <img src="${baseAsset}/eozka-scanning.svg" width="460" alt="Augmenting Sentient - eOzka Bot is reviewing..." />`,
+                `</p>`,
+              ].join("\n");
+              if (existing) {
+                triageCommentId = existing.id;
+                await github.rest.issues.updateComment({
+                  owner,
+                  repo,
+                  comment_id: triageCommentId,
+                  body: scanningBody,
+                });
+              } else {
+                const created = await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: prNumber,
+                  body: scanningBody,
+                });
+                triageCommentId = created.data.id;
+              }
+            } catch (e) {
+              core.warning(`Scanning placeholder warning: ${e.message}`);
+            }
 
             // --- Minimal YAML-subset parser for eozka-bot.yml ---
             function parseSimpleConfig(raw) {
@@ -696,7 +735,6 @@ jobs:
 
             // 6. Post or update single eOzka Bot triage & walkthrough comment
             const crypto = require("crypto");
-            const marker = "<!-- eozka-pr-bot:triage -->";
             const checkRows = checks
               .map((c) => `| ${c.pass ? "PASS" : "FAIL"} | **${c.name}** | ${c.detail} |`)
               .join("\n");
@@ -832,7 +870,6 @@ jobs:
               `</details>`,
             ].join("\n");
 
-            const baseAsset = "https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets";
             const secSvg = (uniqueSecrets.length === 0 && uniqueSecurity.length === 0) ? "sec-pass.svg" : "sec-fail.svg";
             const secText = (uniqueSecrets.length === 0 && uniqueSecurity.length === 0) ? "Clean" : `${uniqueSecrets.length + uniqueSecurity.length} alert(s)`;
             const commentBody = [
@@ -871,18 +908,11 @@ jobs:
                 : `\n> **Tip:** Fix the failed check(s) above and comment \`/review\` to re-check.`,
             ].filter((line) => line !== undefined).join("\n");
 
-            const comments = await github.paginate(github.rest.issues.listComments, {
-              owner,
-              repo,
-              issue_number: prNumber,
-              per_page: 100,
-            });
-            const existingComment = comments.find((c) => c.body && c.body.includes(marker));
-            if (existingComment) {
+            if (triageCommentId) {
               await github.rest.issues.updateComment({
                 owner,
                 repo,
-                comment_id: existingComment.id,
+                comment_id: triageCommentId,
                 body: commentBody,
               });
             } else {
