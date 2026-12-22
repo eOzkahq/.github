@@ -598,9 +598,10 @@ jobs:
             }
 
             // 6. Post or update single eOzka Bot triage & walkthrough comment
+            const crypto = require("crypto");
             const marker = "<!-- eozka-pr-bot:triage -->";
             const checkRows = checks
-              .map((c) => `| ${c.pass ? "✅" : "❌"} | **${c.name}** | ${c.detail} |`)
+              .map((c) => `| ${c.pass ? "PASS" : "FAIL"} | **${c.name}** | ${c.detail} |`)
               .join("\n");
 
             const labelsDisplay = [...desiredLabels].map((l) => `\`${l}\``).join(" ");
@@ -628,17 +629,55 @@ jobs:
             const riskLevel = riskLevelMap[mergeRisk] || 1;
             const passedCount = checks.filter((c) => c.pass).length;
             const failedCount = checks.length - passedCount;
-            const checksBadge = failedCount === 0 ? `✅ ${passedCount}` : `❌ ${failedCount} failed, ✅ ${passedCount}`;
+            const checksBadge = failedCount === 0 ? `${passedCount} passed` : `${failedCount} failed, ${passedCount} passed`;
 
-            const walkthroughBlock = walkthroughRows.length > 0
+            // Group changed files by category (Sourcery Reviewer's Guide style)
+            const categoryBuckets = {
+              "Source Code": [],
+              "Tests": [],
+              "CI & Workflows": [],
+              "Documentation": [],
+              "Configuration": [],
+            };
+            for (const f of files.slice(0, 30)) {
+              const fn = f.filename || "";
+              const diffHash = crypto.createHash("sha256").update(fn).digest("hex");
+              const diffLink = `${pr.html_url}/files#diff-${diffHash}`;
+              const entry = `- [\`${fn}\`](${diffLink}) (${f.status}, \`+${f.additions} / -${f.deletions}\`)`;
+              if (fn.startsWith(".github/workflows/")) categoryBuckets["CI & Workflows"].push(entry);
+              else if (/(^|\/)(test|tests|__tests__|spec)\//i.test(fn) || /\.(test|spec)\.[^.]+$/i.test(fn)) categoryBuckets["Tests"].push(entry);
+              else if (/\.(md|txt|rst)$/i.test(fn) || fn.startsWith("docs/")) categoryBuckets["Documentation"].push(entry);
+              else if (/\.(json|yml|yaml|toml|ini|env|lock)$/i.test(fn) || fn.startsWith(".github/")) categoryBuckets["Configuration"].push(entry);
+              else categoryBuckets["Source Code"].push(entry);
+            }
+
+            const activeCategories = Object.entries(categoryBuckets).filter(([, items]) => items.length > 0);
+            const categoryNames = activeCategories.map(([name]) => name).join(", ");
+            const narrativeParts = [
+              `This PR modifies **${files.length} file(s)** (\`+${additions} / -${deletions}\`) across **${categoryNames || "the repository"}**.`,
+            ];
+            if (uniqueSecrets.length > 0 || uniqueSecurity.length > 0) {
+              narrativeParts.push(`Automated static analysis flagged **${uniqueSecrets.length} secret finding(s)** and **${uniqueSecurity.length} security pattern(s)** requiring attention before merge.`);
+            } else if (touchesSensitiveArea) {
+              narrativeParts.push(`It touches sensitive configuration or workflow paths, so maintainer review is recommended despite passing all ${passedCount} automated checks.`);
+            } else if (hasSourceChanges && !hasTestChanges) {
+              narrativeParts.push(`All ${passedCount} pre-merge checks passed, though source files changed without corresponding test updates.`);
+            } else {
+              narrativeParts.push(`All ${passedCount} pre-merge checks passed with zero security or secret findings, keeping production risk minimal.`);
+            }
+            const riskNarrative = narrativeParts.join(" ");
+
+            const groupedWalkthrough = activeCategories
+              .map(([cat, items]) => `**${cat}**\n${items.join("\n")}`)
+              .join("\n\n");
+
+            const walkthroughBlock = files.length > 0
               ? [
                   `<details>`,
                   `<summary><strong>Walkthrough (${files.length} file(s))</strong></summary>`,
                   ``,
-                  `| File | Status | Changes & Context |`,
-                  `|:---|:---:|:---|`,
-                  ...walkthroughRows,
-                  files.length > 25 ? `\n_Showing first 25 of ${files.length} files._` : "",
+                  groupedWalkthrough,
+                  files.length > 30 ? `\n_Showing first 30 of ${files.length} files._` : "",
                   `</details>`,
                 ].filter(Boolean).join("\n")
               : "";
@@ -650,6 +689,31 @@ jobs:
               `| Status | Check | Details |`,
               `|:---:|:---|:---|`,
               checkRows,
+              `</details>`,
+            ].join("\n");
+
+            const aiPromptBlock = inlineFindings.length > 0
+              ? [
+                  `<details>`,
+                  `<summary><strong>Prompt for AI Agents (${inlineFindings.length} finding(s))</strong></summary>`,
+                  ``,
+                  "```text",
+                  `Please address the following findings from eOzka Bot:`,
+                  ...inlineFindings.slice(0, 10).map(
+                    (f, idx) => `\n${idx + 1}. ${f.path}:${f.line}\n   ${f.body.replace(/\n```suggestion[\s\S]*?```/g, "").trim()}`
+                  ),
+                  "```",
+                  `</details>`,
+                ].join("\n")
+              : "";
+
+            const tipsBlock = [
+              `<details>`,
+              `<summary><strong>Tips and commands</strong></summary>`,
+              ``,
+              `- **Re-run review:** Comment \`/review\` (or \`@eozka-bot review\`) on this PR.`,
+              `- **Re-check CLA:** Comment \`/recheck\` after signing the [eOzka CLA](https://github.com/eOzkahq/.github/blob/main/CLA.md).`,
+              `- **Configure repo rules:** Add \`.github/eozka-bot.yml\` on your default branch to customize maintainers and area labels.`,
               `</details>`,
             ].join("\n");
 
@@ -672,16 +736,17 @@ jobs:
               `  </tr>`,
               `</table>`,
               ``,
-              `Hey @${author}! Reviewed **${owner}/${repo}** (${files.length} file(s), \`+${additions} / -${deletions}\`).`,
+              riskNarrative,
               ``,
               walkthroughBlock,
               preMergeBlock,
+              ...(aiPromptBlock ? [aiPromptBlock] : []),
+              tipsBlock,
               ``,
-              `- **Labels:** ${labelsDisplay || "_None_"}`,
-              `- **Assigned:** ${assigneesDisplay}${hygieneLine}`,
+              `- **Author:** @${author} | **Labels:** ${labelsDisplay || "_None_"} | **Assigned:** ${assigneesDisplay}${hygieneLine}`,
               allChecksPassed
                 ? claSigned
-                  ? `\nReady for maintainer review. Comment \`/review\` anytime to re-run.`
+                  ? `\nReady for maintainer review.`
                   : `\nPlease sign the CLA below so a maintainer can be assigned.`
                 : `\n> **Tip:** Fix the failed check(s) above and comment \`/review\` to re-check.`,
             ].filter((line) => line !== undefined).join("\n");

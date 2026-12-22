@@ -277,7 +277,7 @@ jobs:
                 `  &nbsp;<strong>eOzka Bot - Contributor License Agreement</strong>`,
                 `</p>`,
                 ``,
-                `✅ **Thank you, @${prAuthor}!** Your [eOzka CLA](${CLA_DOC_URL}) signature is on file (v${signedEntry.version || "1.0"}). You are cleared to contribute across all public \`eOzkahq\` repositories.`,
+                `Thank you, @${prAuthor}! Your [eOzka CLA](${CLA_DOC_URL}) signature is on file (v${signedEntry.version || "1.0"}). You are cleared to contribute across all public \`eOzkahq\` repositories.`,
               ].join("\n");
               await upsertClaComment(signedBody);
 
@@ -345,7 +345,7 @@ jobs:
                     `  &nbsp;<strong>eOzka Bot</strong>`,
                     `</p>`,
                     ``,
-                    `✅ Thanks @${prAuthor}! Your [CLA signature](${context.payload.comment.html_url}) has been recorded in [\`cla/signatures.json\`](https://github.com/eOzkahq/.github/blob/main/cla/signatures.json) and \`eOzka CLA\` is now passing.${assignedNote}`,
+                    `Thanks @${prAuthor}! Your [CLA signature](${context.payload.comment.html_url}) has been recorded in [\`cla/signatures.json\`](https://github.com/eOzkahq/.github/blob/main/cla/signatures.json) and \`eOzka CLA\` is now passing.${assignedNote}`,
                   ].join("\n"),
                 });
               }
