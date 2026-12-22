@@ -137,9 +137,24 @@ jobs:
               const existing = existingComments.find((c) => c.body && c.body.includes(marker));
               const scanningBody = [
                 marker,
-                `<p align="left">`,
-                `  <img src="${baseAsset}/eozka-scanning.svg" width="460" alt="Augmenting Sentient - eOzka Bot is reviewing..." />`,
-                `</p>`,
+                `> [!NOTE]`,
+                `> **Review in progress**`,
+                `>`,
+                `> eOzka Bot is analyzing the diff, security, and pre-merge checks. This comment updates automatically.`,
+                ``,
+                `<details>`,
+                `<summary>Walkthrough</summary>`,
+                ``,
+                `_Generating walkthrough..._`,
+                ``,
+                `</details>`,
+                ``,
+                `<details>`,
+                `<summary>Pre-merge checks</summary>`,
+                ``,
+                `- Running automated checks...`,
+                ``,
+                `</details>`,
               ].join("\n");
               if (existing) {
                 triageCommentId = existing.id;
@@ -872,26 +887,20 @@ jobs:
 
             const secSvg = (uniqueSecrets.length === 0 && uniqueSecurity.length === 0) ? "sec-pass.svg" : "sec-fail.svg";
             const secText = (uniqueSecrets.length === 0 && uniqueSecurity.length === 0) ? "Clean" : `${uniqueSecrets.length + uniqueSecurity.length} alert(s)`;
+            const alertKind = (uniqueSecrets.length > 0 || uniqueSecurity.length > 0 || !allChecksPassed)
+              ? "[!CAUTION]"
+              : "[!NOTE]";
+            const alertHeadline = !allChecksPassed
+              ? "Pre-merge checks need attention"
+              : (uniqueSecrets.length > 0 || uniqueSecurity.length > 0)
+                ? "Security findings detected"
+                : "Review complete";
             const commentBody = [
               marker,
-              `<p align="left">`,
-              `  <img src="${baseAsset}/eOzka-Monogram-Badge.svg" width="28" align="absmiddle" alt="eOzka" />`,
-              `  &nbsp;<strong>eOzka Bot - PR Triage &amp; Code Review</strong>`,
-              `</p>`,
-              ``,
-              `<p align="left">`,
-              `  <img src="${baseAsset}/risk-${riskLevel}.svg" width="52" align="absmiddle" alt="Risk ${riskLevel}/5" />`,
-              `  &nbsp;<strong>Risk:</strong> ${mergeRisk} (${riskLevel}/5)`,
-              `  &nbsp;&nbsp;&nbsp;`,
-              `  <img src="${baseAsset}/effort-${effort}.svg" width="52" align="absmiddle" alt="Effort ${effort}/5" />`,
-              `  &nbsp;<strong>Effort:</strong> ${effort}/5`,
-              `  &nbsp;&nbsp;&nbsp;`,
-              `  <img src="${baseAsset}/health-${grade.toLowerCase()}.svg" width="52" align="absmiddle" alt="Health ${score}/100" />`,
-              `  &nbsp;<strong>Health:</strong> ${score}/100`,
-              `  &nbsp;&nbsp;&nbsp;`,
-              `  <img src="${baseAsset}/${secSvg}" width="52" align="absmiddle" alt="Security ${secText}" />`,
-              `  &nbsp;<strong>Security:</strong> ${secText}`,
-              `</p>`,
+              `> ${alertKind}`,
+              `> **${alertHeadline}**`,
+              `>`,
+              `> **Risk:** ${mergeRisk} (${riskLevel}/5) | **Effort:** ${effort}/5 | **Health:** ${score}/100 (${grade}) | **Security:** ${secText}`,
               ``,
               riskNarrative,
               ``,
