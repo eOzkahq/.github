@@ -229,6 +229,8 @@ jobs:
                       user_id: commentUserId,
                       signed_at: new Date().toISOString(),
                       pr_url: pr.html_url,
+                      comment_url: context.payload.comment.html_url,
+                      comment_id: context.payload.comment.id,
                       version: ledger.data.version || "1.0",
                     });
                     const encoded = Buffer.from(JSON.stringify(ledger.data, null, 2) + "\n", "utf8").toString("base64");
@@ -242,6 +244,12 @@ jobs:
                         sha: ledger.sha,
                         branch: "main",
                       });
+                      await github.rest.reactions.createForIssueComment({
+                        owner,
+                        repo,
+                        comment_id: context.payload.comment.id,
+                        content: "rocket",
+                      }).catch(() => {});
                       saved = true;
                     } catch (err) {
                       if (err.status === 409 && attempt < 2) continue;
