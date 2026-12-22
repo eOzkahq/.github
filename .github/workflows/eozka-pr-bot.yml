@@ -304,10 +304,23 @@ jobs:
               });
             }
 
-            // 4. Auto-assign & request reviewers (skip PR author)
+            // 4. Auto-assign & request reviewers ONLY if CLA is signed (skip PR author)
+            let claSigned = isBotAuthor;
+            if (!claSigned) {
+              const rawCla = await fetchFile("eOzkahq", ".github", "cla/signatures.json", "main");
+              if (rawCla) {
+                try {
+                  const claJson = JSON.parse(rawCla);
+                  claSigned = (claJson.signatures || []).some(
+                    (s) => s.username.toLowerCase() === author.toLowerCase() || s.user_id === pr.user.id
+                  );
+                } catch (_) {}
+              }
+            }
+
             const eligibleMaintainers = config.maintainers.filter((m) => m.toLowerCase() !== author.toLowerCase());
             const assignedList = (pr.assignees || []).map((a) => a.login);
-            if (assignedList.length === 0 && eligibleMaintainers.length > 0) {
+            if (claSigned && assignedList.length === 0 && eligibleMaintainers.length > 0) {
               const offset = prNumber % eligibleMaintainers.length;
               const rotated = [...eligibleMaintainers.slice(offset), ...eligibleMaintainers.slice(0, offset)];
               const pickAssignees = rotated.slice(0, config.max_assignees);
@@ -325,7 +338,7 @@ jobs:
             }
 
             const existingReviewers = (pr.requested_reviewers || []).map((r) => r.login);
-            if (existingReviewers.length === 0 && eligibleMaintainers.length > 0 && !pr.draft) {
+            if (claSigned && existingReviewers.length === 0 && eligibleMaintainers.length > 0 && !pr.draft) {
               const pickReviewers = eligibleMaintainers.slice(0, config.max_reviewers);
               try {
                 await github.rest.pulls.requestReviewers({
@@ -339,7 +352,7 @@ jobs:
               }
             }
 
-            // 5. Run PR Quality Checks
+            // 5. Run PR Quality, Secret & Security Checks
             const checks = [];
             const titlePass = !config.conventional_commits || Boolean(titleMatch);
             checks.push({
@@ -366,6 +379,95 @@ jobs:
               detail: pr.draft ? "Marked as Draft (reviewers paused until ready)" : "Ready for review",
             });
 
+            // Fork-safe in-memory diff security & hygiene scan
+            const secretFindings = [];
+            const securityFindings = [];
+            const hygieneWarnings = [];
+
+            const secretRegexes = [
+              { label: "Private key block", re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/ },
+              { label: "GitHub token", re: /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/ },
+              { label: "AWS Access Key", re: /\bAKIA[0-9A-Z]{16}\b/ },
+              { label: "Hardcoded credential", re: /\b(?:api_key|secret_key|private_key|access_token|password)\s*[:=]\s*["'](?![<\s*]|example|changeme|your_|placeholder)[^"'\s]{10,}["']/i },
+            ];
+            const securityRegexes = [
+              { label: "Piped remote script (`curl|wget ... | sh/bash`)", re: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:ba)?sh\b/ },
+              { label: "World-writable permissions (`chmod 777`)", re: /\bchmod\s+(?:-R\s+)?777\b/ },
+              { label: "Dynamic code execution (`eval` / `new Function`)", re: /\b(?:eval\s*\(|new\s+Function\s*\()/ },
+              { label: "Unsafe DOM injection (`innerHTML` / `dangerouslySetInnerHTML`)", re: /(?:dangerouslySetInnerHTML|\.innerHTML\s*=)/ },
+              { label: "Shell injection risk (`shell=True`)", re: /shell\s*=\s*True/ },
+            ];
+
+            for (const f of files) {
+              const fname = f.filename || "";
+              const isDocOrTest = /\.(md|txt|rst)$/i.test(fname) || /(^|\/)(test|tests|__tests__|spec)\//i.test(fname);
+              const isEnvFile = /(^|\/)\.env(\.[^.]+)?$/i.test(fname) && !/\.(example|sample|template)$/i.test(fname);
+              const isKeyFile = /\.(pem|key|p12|pfx)$/i.test(fname);
+              if (isEnvFile || isKeyFile) {
+                secretFindings.push(`Sensitive file committed: \`${fname}\``);
+              }
+              if (!f.patch) continue;
+              const addedLines = f.patch
+                .split(/\r?\n/)
+                .filter((l) => l.startsWith("+") && !l.startsWith("+++"))
+                .map((l) => l.slice(1));
+
+              for (const line of addedLines) {
+                for (const sr of secretRegexes) {
+                  if (sr.re.test(line)) {
+                    secretFindings.push(`${sr.label} in \`${fname}\``);
+                  }
+                }
+                if (!isDocOrTest) {
+                  for (const sec of securityRegexes) {
+                    if (sec.re.test(line)) {
+                      securityFindings.push(`${sec.label} in \`${fname}\``);
+                    }
+                  }
+                  if (/\b(?:debugger;|pdb\.set_trace\(|console\.log\()/.test(line)) {
+                    hygieneWarnings.push(`Debug statement in \`${fname}\``);
+                  }
+                  if (/\b(?:TODO|FIXME|HACK)\b/.test(line)) {
+                    hygieneWarnings.push(`Leftover TODO/FIXME in \`${fname}\``);
+                  }
+                }
+                if (fname.startsWith(".github/workflows/") && /\$\{\{\s*github\.event\.(?:issue|pull_request|comment)\./.test(line)) {
+                  securityFindings.push(`Untrusted \`github.event.*\` interpolation in workflow \`${fname}\``);
+                }
+              }
+            }
+
+            const uniqueSecrets = [...new Set(secretFindings)];
+            const uniqueSecurity = [...new Set(securityFindings)];
+            const uniqueHygiene = [...new Set(hygieneWarnings)];
+
+            checks.push({
+              name: "Secret Leak Guard",
+              pass: uniqueSecrets.length === 0,
+              detail: uniqueSecrets.length === 0
+                ? "No leaked keys, tokens, or `.env` files detected"
+                : uniqueSecrets.slice(0, 3).join("; "),
+            });
+
+            checks.push({
+              name: "Security Scan",
+              pass: uniqueSecurity.length === 0,
+              detail: uniqueSecurity.length === 0
+                ? "No high-risk security patterns detected"
+                : uniqueSecurity.slice(0, 3).join("; "),
+            });
+
+            // Compute PR Health Score (0-100)
+            let score = 100;
+            if (!titlePass) score -= 15;
+            if (!bodyPass) score -= 15;
+            if (uniqueSecrets.length > 0) score -= 40;
+            if (uniqueSecurity.length > 0) score -= 25;
+            if (uniqueHygiene.length > 0) score -= Math.min(10, uniqueHygiene.length * 5);
+            if (totalChanges >= 500) score -= 5;
+            score = Math.max(0, score);
+            const grade = score >= 90 ? "A" : score >= 75 ? "B" : score >= 60 ? "C" : score >= 40 ? "D" : "F";
+
             const allChecksPassed = checks.every((c) => c.pass);
 
             // Publish commit status
@@ -376,8 +478,8 @@ jobs:
               state: allChecksPassed ? "success" : "failure",
               context: "eOzka PR Checks",
               description: allChecksPassed
-                ? "All eOzka PR quality checks passed"
-                : "PR title or description needs attention",
+                ? `Score ${score}/100 (Grade ${grade}) - All checks passed`
+                : `Score ${score}/100 (Grade ${grade}) - Action required`,
             }).catch((err) => core.warning(`Commit status warning: ${err.message}`));
 
             // 6. Post or update single eOzka Bot triage comment
@@ -387,12 +489,20 @@ jobs:
               .join("\n");
 
             const labelsDisplay = [...desiredLabels].map((l) => `\`${l}\``).join(" ");
-            const assigneesDisplay = assignedList.length > 0 ? assignedList.map((a) => `@${a}`).join(", ") : "_Unassigned_";
+            const assigneesDisplay = !claSigned
+              ? "_Waiting for CLA signature_"
+              : assignedList.length > 0
+                ? assignedList.map((a) => `@${a}`).join(", ")
+                : "_Unassigned_";
+
+            const hygieneLine = uniqueHygiene.length > 0
+              ? `\n- **Advisories:** ${uniqueHygiene.slice(0, 3).join(", ")}`
+              : "";
 
             const commentBody = [
               marker,
               `<p align="left">`,
-              `  <img src="https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets/eOzka-Monogram.svg" width="28" align="absmiddle" alt="eOzka" />`,
+              `  <img src="https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets/eOzka-Monogram-Badge.svg" width="28" align="absmiddle" alt="eOzka" />`,
               `  &nbsp;<strong>eOzka Bot · PR Triage &amp; Checks</strong>`,
               `</p>`,
               ``,
@@ -402,11 +512,14 @@ jobs:
               `|:---:|:---|:---|`,
               checkRows,
               ``,
+              `- **PR Health:** \`${score}/100\` (**Grade ${grade}**)`,
               `- **Labels:** ${labelsDisplay || "_None_"}`,
-              `- **Assigned:** ${assigneesDisplay}`,
+              `- **Assigned:** ${assigneesDisplay}${hygieneLine}`,
               allChecksPassed
-                ? `\nEverything looks clean and ready for maintainer review.`
-                : `\n> **Tip:** Update the PR title or description above and eOzka Bot will re-check automatically.`,
+                ? claSigned
+                  ? `\nEverything looks clean and ready for maintainer review.`
+                  : `\nPlease sign the CLA below so a maintainer can be assigned.`
+                : `\n> **Tip:** Fix the failed check(s) above and eOzka Bot will re-check automatically.`,
             ].join("\n");
 
             const comments = await github.paginate(github.rest.issues.listComments, {

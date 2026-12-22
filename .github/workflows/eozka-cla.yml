@@ -205,6 +205,7 @@ jobs:
 
             // Handle signing comment
             let tokenMissingNote = "";
+            let newlySigned = false;
             if (isCommentEvent) {
               const commentUser = context.payload.comment.user.login;
               const commentUserId = context.payload.comment.user.id;
@@ -251,6 +252,7 @@ jobs:
                         content: "rocket",
                       }).catch(() => {});
                       saved = true;
+                      newlySigned = true;
                     } catch (err) {
                       if (err.status === 409 && attempt < 2) continue;
                       throw err;
@@ -271,13 +273,82 @@ jobs:
               const signedBody = [
                 MARKER,
                 `<p align="left">`,
-                `  <img src="https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets/eOzka-Monogram.svg" width="28" align="absmiddle" alt="eOzka" />`,
+                `  <img src="https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets/eOzka-Monogram-Badge.svg" width="28" align="absmiddle" alt="eOzka" />`,
                 `  &nbsp;<strong>eOzka Bot · Contributor License Agreement</strong>`,
                 `</p>`,
                 ``,
                 `✅ **Thank you, @${prAuthor}!** Your [eOzka CLA](${CLA_DOC_URL}) signature is on file (v${signedEntry.version || "1.0"}). You are cleared to contribute across all public \`eOzkahq\` repositories.`,
               ].join("\n");
               await upsertClaComment(signedBody);
+
+              if (newlySigned) {
+                // Assign maintainer now that CLA is signed (if PR is still unassigned)
+                let assignedNote = "";
+                const existingAssignees = (pr.assignees || []).map((a) => a.login);
+                if (existingAssignees.length === 0) {
+                  let maintainers = ["Inkesk-Dozing"];
+                  try {
+                    const cfgRes = await github.rest.repos.getContent({
+                      owner,
+                      repo,
+                      path: ".github/eozka-bot.yml",
+                      ref: pr.base.ref,
+                    }).catch(() =>
+                      github.rest.repos.getContent({
+                        owner: CLA_REPO_OWNER,
+                        repo: CLA_REPO_NAME,
+                        path: ".github/eozka-bot.yml",
+                        ref: "main",
+                      })
+                    );
+                    if (cfgRes && cfgRes.data && cfgRes.data.content) {
+                      const rawCfg = Buffer.from(cfgRes.data.content, "base64").toString("utf8");
+                      const mBlock = rawCfg.match(/maintainers:\s*\r?\n((?:\s*-\s*.+\r?\n?)+)/);
+                      if (mBlock) {
+                        const parsed = mBlock[1]
+                          .split(/\r?\n/)
+                          .map((l) => l.replace(/^\s*-\s*/, "").replace(/["']/g, "").trim())
+                          .filter(Boolean);
+                        if (parsed.length > 0) maintainers = parsed;
+                      }
+                    }
+                  } catch (_) {}
+
+                  const eligible = maintainers.filter((m) => m.toLowerCase() !== prAuthor.toLowerCase());
+                  if (eligible.length > 0) {
+                    const pick = [eligible[prNumber % eligible.length]];
+                    await github.rest.issues.addAssignees({
+                      owner,
+                      repo,
+                      issue_number: prNumber,
+                      assignees: pick,
+                    }).catch(() => {});
+                    if (!pr.draft) {
+                      await github.rest.pulls.requestReviewers({
+                        owner,
+                        repo,
+                        pull_number: prNumber,
+                        reviewers: pick,
+                      }).catch(() => {});
+                    }
+                    assignedNote = ` Assigned @${pick[0]} for review.`;
+                  }
+                }
+
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: prNumber,
+                  body: [
+                    `<p align="left">`,
+                    `  <img src="https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets/eOzka-Monogram-Badge.svg" width="24" align="absmiddle" alt="eOzka" />`,
+                    `  &nbsp;<strong>eOzka Bot</strong>`,
+                    `</p>`,
+                    ``,
+                    `✅ Thanks @${prAuthor}! Your [CLA signature](${context.payload.comment.html_url}) has been recorded in [\`cla/signatures.json\`](https://github.com/eOzkahq/.github/blob/main/cla/signatures.json) and \`eOzka CLA\` is now passing.${assignedNote}`,
+                  ].join("\n"),
+                });
+              }
               return;
             }
 
@@ -285,7 +356,7 @@ jobs:
             const unsignedBody = [
               MARKER,
               `<p align="left">`,
-              `  <img src="https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets/eOzka-Monogram.svg" width="28" align="absmiddle" alt="eOzka" />`,
+              `  <img src="https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets/eOzka-Monogram-Badge.svg" width="28" align="absmiddle" alt="eOzka" />`,
               `  &nbsp;<strong>eOzka Bot · Contributor License Agreement</strong>`,
               `</p>`,
               ``,
@@ -300,7 +371,7 @@ jobs:
               `I have read the CLA Document and I hereby sign the CLA`,
               "```",
               ``,
-              `Once posted, **eOzka Bot** will record your signature and mark the \`eOzka CLA\` check as passing automatically.${tokenMissingNote}`,
+              `Once posted, **eOzka Bot** will record your signature, assign a maintainer, and mark the \`eOzka CLA\` check as passing automatically.${tokenMissingNote}`,
             ].join("\n");
 
             await upsertClaComment(unsignedBody);
