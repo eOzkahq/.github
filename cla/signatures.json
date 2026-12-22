@@ -1,5 +1,13 @@
 {
   "version": "1.0",
   "cla_url": "https://github.com/eOzkahq/.github/blob/main/CLA.md",
-  "signatures": []
+  "signatures": [
+    {
+      "username": "Inkesk-Dozing",
+      "user_id": 177619807,
+      "signed_at": "2026-12-22T07:30:39.792Z",
+      "pr_url": "https://github.com/eOzkahq/AutoDeploy/pull/37",
+      "version": "1.0"
+    }
+  ]
 }
