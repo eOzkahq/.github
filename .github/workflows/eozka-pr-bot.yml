@@ -21,6 +21,7 @@ permissions:
   issues: write
   pull-requests: write
   statuses: write
+  models: read
 
 jobs:
   pr-triage:
@@ -57,6 +58,7 @@ jobs:
         uses: actions/github-script@v7
         env:
           STRICT_CHECKS: ${{ inputs.strict }}
+          GITHUB_MODELS_TOKEN: ${{ github.token }}
         with:
           github-token: ${{ steps.app-token.outputs.token || github.token }}
           script: |
@@ -558,6 +560,78 @@ jobs:
 
             const allChecksPassed = checks.every((c) => c.pass);
 
+            // Optional free AI code review via GitHub Models (falls back cleanly if unavailable)
+            let aiSummary = null;
+            let aiFileSummaries = {};
+            const modelsToken = process.env.GITHUB_MODELS_TOKEN;
+            if (modelsToken && files.length > 0 && !isBotAuthor) {
+              try {
+                const diffBudget = [];
+                let budgetLeft = 14000;
+                for (const f of files.slice(0, 12)) {
+                  if (!f.patch) continue;
+                  const snippet = f.patch.slice(0, Math.min(2500, budgetLeft));
+                  diffBudget.push(`--- ${f.filename} (${f.status}, +${f.additions}/-${f.deletions}) ---\n${snippet}`);
+                  budgetLeft -= snippet.length;
+                  if (budgetLeft <= 400) break;
+                }
+                if (diffBudget.length > 0) {
+                  const aiRes = await fetch("https://models.github.ai/inference/chat/completions", {
+                    method: "POST",
+                    headers: {
+                      "Authorization": `Bearer ${modelsToken}`,
+                      "Content-Type": "application/json",
+                    },
+                    body: JSON.stringify({
+                      model: "openai/gpt-4.1-mini",
+                      temperature: 0.2,
+                      response_format: { type: "json_object" },
+                      messages: [
+                        {
+                          role: "system",
+                          content: "You are a senior staff engineer reviewing a GitHub Pull Request. Respond ONLY with valid JSON: {\"summary\": \"2 concise technical sentences describing what this PR actually changes and any bounded concerns (no filler, no middots, no em-dashes).\", \"file_summaries\": {\"<path>\": \"1 concise sentence on what changed in this file\"}, \"inline_comments\": [{\"path\": \"<path>\", \"line\": 10, \"category\": \"bug_risk|security|performance|maintainability\", \"title\": \"Short 3-6 word title\", \"body\": \"Actionable explanation and concrete fix.\"}]}. Only include inline_comments for real bugs, security issues, race conditions, or broken logic on added lines (+ lines). Max 5 inline_comments.",
+                        },
+                        {
+                          role: "user",
+                          content: `PR Title: ${pr.title}\nPR Description:\n${cleanBody.slice(0, 1500)}\n\nDiff:\n${diffBudget.join("\n\n")}`,
+                        },
+                      ],
+                    }),
+                  });
+                  if (aiRes.ok) {
+                    const aiData = await aiRes.json();
+                    const rawText = aiData.choices && aiData.choices[0] && aiData.choices[0].message && aiData.choices[0].message.content;
+                    if (rawText) {
+                      const parsed = JSON.parse(rawText);
+                      if (parsed.summary && typeof parsed.summary === "string") {
+                        aiSummary = parsed.summary.trim();
+                      }
+                      if (parsed.file_summaries && typeof parsed.file_summaries === "object") {
+                        aiFileSummaries = parsed.file_summaries;
+                      }
+                      if (Array.isArray(parsed.inline_comments)) {
+                        for (const ic of parsed.inline_comments.slice(0, 5)) {
+                          if (ic && ic.path && Number.isInteger(ic.line) && ic.line > 0 && ic.body) {
+                            const cat = ic.category || "bug_risk";
+                            const title = ic.title ? `${ic.title} - ` : "";
+                            inlineFindings.push({
+                              path: ic.path,
+                              line: ic.line,
+                              body: `**issue (${cat}):** ${title}${ic.body}`,
+                            });
+                          }
+                        }
+                      }
+                    }
+                  } else {
+                    core.info(`GitHub Models returned HTTP ${aiRes.status}; using deterministic analyzer.`);
+                  }
+                }
+              } catch (aiErr) {
+                core.info(`GitHub Models skipped: ${aiErr.message}`);
+              }
+            }
+
             // Publish commit status
             await github.rest.repos.createCommitStatus({
               owner,
@@ -591,7 +665,7 @@ jobs:
                   pull_number: prNumber,
                   commit_id: pr.head.sha,
                   event: "COMMENT",
-                  body: `**eOzka Bot - Inline Review** found ${toPost.length} item(s) to check:`,
+                  body: `**eOzka Bot - Inline Review** found ${toPost.length} item(s) to address:`,
                   comments: toPost,
                 }).catch((err) => core.warning(`Inline review warning: ${err.message}`));
               }
@@ -631,6 +705,34 @@ jobs:
             const failedCount = checks.length - passedCount;
             const checksBadge = failedCount === 0 ? `${passedCount} passed` : `${failedCount} failed, ${passedCount} passed`;
 
+            // Extract real content highlights for deterministic file summaries
+            function describeFileDeterministically(f) {
+              const fn = f.filename || "";
+              const patch = f.patch || "";
+              const headings = [];
+              const symbols = [];
+              const diagrams = new Set();
+              for (const raw of patch.split(/\r?\n/)) {
+                if (!raw.startsWith("+") || raw.startsWith("+++")) continue;
+                const line = raw.slice(1).trim();
+                const h = line.match(/^#{1,3}\s+(.+)$/);
+                if (h && headings.length < 3) headings.push(h[1].replace(/[`*]/g, "").trim());
+                const sym = line.match(/^(?:export\s+)?(?:async\s+)?(?:function|class|def|func|fn)\s+([A-Za-z0-9_]+)/);
+                if (sym && symbols.length < 3) symbols.push(`\`${sym[1]}\``);
+                if (/^(?:stateDiagram|sequenceDiagram|flowchart|graph|erDiagram|classDiagram)/.test(line)) {
+                  diagrams.add(line.split(/\s+/)[0]);
+                }
+              }
+              if (headings.length > 0) {
+                const diagText = diagrams.size > 0 ? ` with ${[...diagrams].join(", ")} diagram(s)` : "";
+                return `Covers ${headings.join(", ")}${diagText}.`;
+              }
+              if (symbols.length > 0) {
+                return `Updates ${symbols.join(", ")} (${f.status}, \`+${f.additions}/-${f.deletions}\`).`;
+              }
+              return `${f.status} (\`+${f.additions} / -${f.deletions}\`)`;
+            }
+
             // Group changed files by category (Sourcery Reviewer's Guide style)
             const categoryBuckets = {
               "Source Code": [],
@@ -639,11 +741,14 @@ jobs:
               "Documentation": [],
               "Configuration": [],
             };
+            const extractedNotes = [];
             for (const f of files.slice(0, 30)) {
               const fn = f.filename || "";
               const diffHash = crypto.createHash("sha256").update(fn).digest("hex");
               const diffLink = `${pr.html_url}/files#diff-${diffHash}`;
-              const entry = `- [\`${fn}\`](${diffLink}) (${f.status}, \`+${f.additions} / -${f.deletions}\`)`;
+              const desc = aiFileSummaries[fn] || describeFileDeterministically(f);
+              if (extractedNotes.length < 2) extractedNotes.push(`\`${fn}\`: ${desc}`);
+              const entry = `- [\`${fn}\`](${diffLink}) - ${desc}`;
               if (fn.startsWith(".github/workflows/")) categoryBuckets["CI & Workflows"].push(entry);
               else if (/(^|\/)(test|tests|__tests__|spec)\//i.test(fn) || /\.(test|spec)\.[^.]+$/i.test(fn)) categoryBuckets["Tests"].push(entry);
               else if (/\.(md|txt|rst)$/i.test(fn) || fn.startsWith("docs/")) categoryBuckets["Documentation"].push(entry);
@@ -652,20 +757,7 @@ jobs:
             }
 
             const activeCategories = Object.entries(categoryBuckets).filter(([, items]) => items.length > 0);
-            const categoryNames = activeCategories.map(([name]) => name).join(", ");
-            const narrativeParts = [
-              `This PR modifies **${files.length} file(s)** (\`+${additions} / -${deletions}\`) across **${categoryNames || "the repository"}**.`,
-            ];
-            if (uniqueSecrets.length > 0 || uniqueSecurity.length > 0) {
-              narrativeParts.push(`Automated static analysis flagged **${uniqueSecrets.length} secret finding(s)** and **${uniqueSecurity.length} security pattern(s)** requiring attention before merge.`);
-            } else if (touchesSensitiveArea) {
-              narrativeParts.push(`It touches sensitive configuration or workflow paths, so maintainer review is recommended despite passing all ${passedCount} automated checks.`);
-            } else if (hasSourceChanges && !hasTestChanges) {
-              narrativeParts.push(`All ${passedCount} pre-merge checks passed, though source files changed without corresponding test updates.`);
-            } else {
-              narrativeParts.push(`All ${passedCount} pre-merge checks passed with zero security or secret findings, keeping production risk minimal.`);
-            }
-            const riskNarrative = narrativeParts.join(" ");
+            const riskNarrative = aiSummary || extractedNotes.join(" ");
 
             const groupedWalkthrough = activeCategories
               .map(([cat, items]) => `**${cat}**\n${items.join("\n")}`)
@@ -717,24 +809,28 @@ jobs:
               `</details>`,
             ].join("\n");
 
+            const baseAsset = "https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets";
             const commentBody = [
               marker,
               `<p align="left">`,
-              `  <img src="https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets/eOzka-Monogram-Badge.svg" width="28" align="absmiddle" alt="eOzka" />`,
+              `  <img src="${baseAsset}/eOzka-Monogram-Badge.svg" width="28" align="absmiddle" alt="eOzka" />`,
               `  &nbsp;<strong>eOzka Bot - PR Triage &amp; Code Review</strong>`,
               `</p>`,
               ``,
-              `<table>`,
-              `  <tr>`,
-              `    <td width="58" align="center" valign="middle">`,
-              `      <img src="https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets/risk-${riskLevel}.svg" width="46" alt="Risk Level ${riskLevel}" />`,
-              `    </td>`,
-              `    <td valign="middle">`,
-              `      <strong>${mergeRisk} merge risk</strong><br/>`,
-              `      <sub>Level ${riskLevel} of 5 | Effort ${effort}/5 | PR Health ${score}/100 (Grade ${grade})</sub>`,
-              `    </td>`,
-              `  </tr>`,
-              `</table>`,
+              `<p align="left">`,
+              `  <img src="${baseAsset}/risk-${riskLevel}.svg" width="44" align="left" alt="Risk ${riskLevel}/5" />`,
+              `  <strong>${mergeRisk} merge risk</strong><br/>`,
+              `  <sub>Level ${riskLevel} of 5</sub>`,
+              `</p>`,
+              `<br clear="left"/>`,
+              ``,
+              `<p align="left">`,
+              `  <img src="${baseAsset}/effort-${effort}.svg" width="38" align="absmiddle" alt="Effort ${effort}/5" />`,
+              `  &nbsp;<strong>Review Effort:</strong> ${effort}/5`,
+              `  &nbsp;&nbsp;&nbsp;`,
+              `  <img src="${baseAsset}/health-${grade.toLowerCase()}.svg" width="38" align="absmiddle" alt="Health ${score}/100" />`,
+              `  &nbsp;<strong>PR Health:</strong> ${score}/100 (Grade ${grade})`,
+              `</p>`,
               ``,
               riskNarrative,
               ``,
