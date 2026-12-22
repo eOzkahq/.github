@@ -376,6 +376,7 @@ jobs:
               "size/L": "d93f0b",
               "size/XL": "b60205",
               "status:draft": "6e7781",
+              "status:merge-conflict": "d93f0b",
               "ai-assisted": "8957e5",
             };
             function colorForLabel(name) {
@@ -385,13 +386,62 @@ jobs:
               return "ededed";
             }
 
-            // Sync labels cleanly (remove stale size/* or status:draft)
+            // Check mergeability against base branch (retry once if GitHub is still computing it)
+            let mergeableState = pr.mergeable;
+            if (mergeableState === null || mergeableState === undefined) {
+              await new Promise((r) => setTimeout(r, 2500));
+              try {
+                const refreshed = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+                mergeableState = refreshed.data.mergeable;
+              } catch (e) {}
+            }
+            const hasMergeConflict = mergeableState === false;
+            if (hasMergeConflict) {
+              desiredLabels.add("status:merge-conflict");
+            }
+
+            // Check up to 20 other open PRs for overlapping changed files
+            const prFileSet = new Set(filenames);
+            const overlappingPRs = [];
+            try {
+              const { data: openPRs } = await github.rest.pulls.list({
+                owner,
+                repo,
+                state: "open",
+                per_page: 25,
+              });
+              const candidates = openPRs.filter((p) => p.number !== prNumber).slice(0, 20);
+              for (const other of candidates) {
+                try {
+                  const { data: otherFiles } = await github.rest.pulls.listFiles({
+                    owner,
+                    repo,
+                    pull_number: other.number,
+                    per_page: 100,
+                  });
+                  const shared = otherFiles.map((f) => f.filename).filter((f) => prFileSet.has(f));
+                  if (shared.length > 0) {
+                    overlappingPRs.push({
+                      number: other.number,
+                      title: other.title,
+                      sharedCount: shared.length,
+                      sampleFiles: shared.slice(0, 3),
+                    });
+                  }
+                } catch (e) {}
+              }
+            } catch (e) {}
+
+            // Sync labels cleanly (remove stale size/*, status:draft, or status:merge-conflict)
             const currentLabels = (pr.labels || []).map((l) => l.name);
             for (const existing of currentLabels) {
               if (existing.startsWith("size/") && existing !== sizeLabel) {
                 await github.rest.issues.removeLabel({ owner, repo, issue_number: prNumber, name: existing }).catch(() => {});
               }
               if (existing === "status:draft" && !pr.draft) {
+                await github.rest.issues.removeLabel({ owner, repo, issue_number: prNumber, name: existing }).catch(() => {});
+              }
+              if (existing === "status:merge-conflict" && !hasMergeConflict) {
                 await github.rest.issues.removeLabel({ owner, repo, issue_number: prNumber, name: existing }).catch(() => {});
               }
             }
@@ -630,10 +680,19 @@ jobs:
                 : uniqueSecurity.slice(0, 3).join("; "),
             });
 
+            checks.push({
+              name: "Mergeability",
+              pass: !hasMergeConflict,
+              detail: hasMergeConflict
+                ? `Merge conflict with \`${pr.base.ref}\` (rebase or resolve conflicts)`
+                : (mergeableState === true ? `Cleanly mergeable into \`${pr.base.ref}\`` : "Mergeability check pending on GitHub"),
+            });
+
             // Compute PR Health Score (0-100), Review Effort (1-5), and Merge Risk
             let score = 100;
             if (!titlePass) score -= 15;
             if (!bodyPass) score -= 15;
+            if (hasMergeConflict) score -= 15;
             if (uniqueSecrets.length > 0) score -= 40;
             if (uniqueSecurity.length > 0) score -= 25;
             if (uniqueHygiene.length > 0) score -= Math.min(10, uniqueHygiene.length * 5);
@@ -650,7 +709,7 @@ jobs:
             let mergeRisk = "Minimal";
             if (uniqueSecrets.length > 0) mergeRisk = "Critical";
             else if (uniqueSecurity.length > 0) mergeRisk = "High";
-            else if (touchesSensitiveArea || totalChanges >= 300) mergeRisk = "Moderate";
+            else if (hasMergeConflict || touchesSensitiveArea || totalChanges >= 300) mergeRisk = "Moderate";
             else if (hasSourceChanges && !hasTestChanges) mergeRisk = "Low";
 
             const allChecksPassed = checks.every((c) => c.pass);
@@ -915,6 +974,16 @@ jobs:
             const advisories = [...uniqueHygiene.slice(0, 3)];
             if (hasSourceChanges && !hasTestChanges) {
               advisories.push("Source files modified without test updates");
+            }
+            if (hasMergeConflict) {
+              advisories.push(`Merge conflict detected against \`${pr.base.ref}\``);
+            }
+            if (overlappingPRs.length > 0) {
+              const overlapSummary = overlappingPRs
+                .slice(0, 3)
+                .map((p) => `#${p.number} (${p.sharedCount} shared file(s))`)
+                .join(", ");
+              advisories.push(`Overlaps with open PR(s): ${overlapSummary}`);
             }
             const hygieneLine = advisories.length > 0
               ? `\n- **Advisories:** ${advisories.join(" | ")}`

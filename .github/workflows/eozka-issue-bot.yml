@@ -122,6 +122,97 @@ jobs:
                 owner, repo, issue_number: issue.number, per_page: 50,
               });
               if (!comments.some((c) => c.body && c.body.includes(marker))) {
+                // Check for colliding / duplicate / related open issues
+                const stopWords = new Set([
+                  "the", "and", "for", "with", "that", "this", "from", "have", "will", "not",
+                  "are", "was", "were", "can", "could", "should", "would", "into", "when",
+                  "where", "what", "which", "issue", "bug", "feat", "feature", "add", "fix",
+                  "update", "error", "fails", "fail", "unable", "does", "need", "help",
+                ]);
+                function tokenize(text) {
+                  return new Set(
+                    String(text || "")
+                      .toLowerCase()
+                      .replace(/[^a-z0-9\s]/g, " ")
+                      .split(/\s+/)
+                      .filter((w) => w.length >= 3 && !stopWords.has(w))
+                  );
+                }
+                const targetTitleTokens = tokenize(issue.title);
+                const targetAllTokens = tokenize(`${issue.title || ""} ${issue.body || ""}`);
+                const relatedIssues = [];
+                let highOverlap = false;
+
+                try {
+                  const openIssues = await github.paginate(github.rest.issues.listForRepo, {
+                    owner,
+                    repo,
+                    state: "open",
+                    per_page: 100,
+                  });
+                  for (const other of openIssues) {
+                    if (other.pull_request) continue;
+                    if (other.number === issue.number) continue;
+                    if ((other.body || "").includes("<!-- eozka-maintainer-dashboard -->")) continue;
+
+                    const otherTitleTokens = tokenize(other.title);
+                    const otherAllTokens = tokenize(`${other.title || ""} ${other.body || ""}`);
+
+                    let titleShared = 0;
+                    for (const t of targetTitleTokens) {
+                      if (otherTitleTokens.has(t)) titleShared++;
+                    }
+                    const titleUnion = new Set([...targetTitleTokens, ...otherTitleTokens]).size;
+                    const titleJaccard = titleUnion > 0 ? titleShared / titleUnion : 0;
+
+                    let allShared = 0;
+                    for (const t of targetAllTokens) {
+                      if (otherAllTokens.has(t)) allShared++;
+                    }
+                    const allUnion = new Set([...targetAllTokens, ...otherAllTokens]).size;
+                    const allJaccard = allUnion > 0 ? allShared / allUnion : 0;
+
+                    const similarity = Math.max(titleJaccard, allJaccard * 0.85);
+                    if (similarity >= 0.30 || titleShared >= 3) {
+                      relatedIssues.push({
+                        number: other.number,
+                        title: other.title,
+                        similarity: Math.round(similarity * 100),
+                      });
+                      if (similarity >= 0.55) {
+                        highOverlap = true;
+                      }
+                    }
+                  }
+                  relatedIssues.sort((a, b) => b.similarity - a.similarity);
+                } catch (e) {}
+
+                if (highOverlap) {
+                  const dupLabel = "status:possible-duplicate";
+                  desiredLabels.add(dupLabel);
+                  await github.rest.issues.createLabel({
+                    owner,
+                    repo,
+                    name: dupLabel,
+                    color: "d93f0b",
+                  }).catch(() => {});
+                  await github.rest.issues.addLabels({
+                    owner,
+                    repo,
+                    issue_number: issue.number,
+                    labels: [dupLabel],
+                  }).catch(() => {});
+                }
+
+                const relatedSection = relatedIssues.length > 0
+                  ? [
+                      ``,
+                      `> [!WARNING]`,
+                      `> **Possible related open issue(s) detected:**`,
+                      ...relatedIssues.slice(0, 5).map((r) => `> - #${r.number} - ${r.title} (${r.similarity}% match)`),
+                    ]
+                  : [];
+
                 const baseAsset = "https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets";
                 await github.rest.issues.createComment({
                   owner,
@@ -135,6 +226,7 @@ jobs:
                     `</p>`,
                     ``,
                     `Thanks for opening this issue, @${author}! It has been labelled (${[...desiredLabels].map((l) => `\`${l}\``).join(" ")}) and queued for maintainer review.`,
+                    ...relatedSection,
                   ].join("\n"),
                 });
               }
