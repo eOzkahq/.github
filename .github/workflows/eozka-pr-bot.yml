@@ -682,7 +682,7 @@ jobs:
             let aiFileSummaries = {};
             const geminiKey = process.env.GEMINI_API_KEY;
             const modelsToken = process.env.GITHUB_MODELS_TOKEN;
-            const aiSystemPrompt = "You are a senior staff engineer reviewing a GitHub Pull Request. Respond ONLY with valid JSON: {\"summary\": \"2 concise technical sentences describing what this PR actually changes and any bounded concerns (no filler, no middots, no em-dashes).\", \"file_summaries\": {\"<path>\": \"1 concise sentence on what changed in this file\"}, \"inline_comments\": [{\"path\": \"<path>\", \"line\": 10, \"category\": \"bug_risk|security|performance|maintainability\", \"title\": \"Short 3-6 word title\", \"body\": \"Actionable explanation and concrete fix.\"}]}. Only include inline_comments for real bugs, security issues, race conditions, or broken logic on added lines (+ lines). Max 5 inline_comments.";
+            const aiSystemPrompt = "You are a senior staff engineer reviewing a GitHub Pull Request. Respond ONLY with valid JSON: {\"summary\": \"Write a thorough, professional 4-5 sentence technical PR summary covering: (1) core purpose and what changed, (2) key files/components and how they interact, (3) edge cases, security, or operational impact, and (4) any bounded concerns or verification notes (no fluff, no middots, no em-dashes).\", \"file_summaries\": {\"<path>\": \"1-2 concise technical sentences on what changed in this file\"}, \"inline_comments\": [{\"path\": \"<path>\", \"line\": 10, \"category\": \"bug_risk|security|performance|maintainability\", \"title\": \"Short 3-6 word title\", \"body\": \"Actionable explanation and concrete fix.\"}]}. Only include inline_comments for real bugs, security issues, race conditions, or broken logic on added lines (+ lines). Max 5 inline_comments.";
 
             if (shouldRunAi && (geminiKey || modelsToken) && files.length > 0 && !isBotAuthor) {
               try {
@@ -1020,7 +1020,9 @@ jobs:
               `  &nbsp;<strong>Security:</strong> ${secText}`,
               `</p>`,
               ``,
-              `**PR Summary:** ${riskNarrative}`,
+              `### PR Summary`,
+              ``,
+              riskNarrative,
               ...(inlineFindings.length > 0
                 ? [``, `**Issues Found (${inlineFindings.length}):** Posted as inline review comments (see **Prompt for AI Agents** below).`]
                 : []),
