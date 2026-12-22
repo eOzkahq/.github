@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <path d="M 34.51 8.13 A 24 24 0 0 1 53.93 22.24" fill="none" stroke="#ef4444" stroke-opacity="1" stroke-width="5.5" stroke-linecap="round"/>
+  <path d="M 55.48 27.01 A 24 24 0 0 1 48.06 49.84" fill="none" stroke="#ef4444" stroke-opacity="1" stroke-width="5.5" stroke-linecap="round"/>
+  <path d="M 44.00 52.78 A 24 24 0 0 1 20.00 52.78" fill="none" stroke="#ef4444" stroke-opacity="1" stroke-width="5.5" stroke-linecap="round"/>
+  <path d="M 15.94 49.84 A 24 24 0 0 1 8.52 27.01" fill="none" stroke="#ef4444" stroke-opacity="1" stroke-width="5.5" stroke-linecap="round"/>
+  <path d="M 10.07 22.24 A 24 24 0 0 1 29.49 8.13" fill="none" stroke="#ef4444" stroke-opacity="1" stroke-width="5.5" stroke-linecap="round"/>
+  <text x="32" y="38" text-anchor="middle" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-size="22" font-weight="700" fill="#ef4444">5</text>
+</svg>
