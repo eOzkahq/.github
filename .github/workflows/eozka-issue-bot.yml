@@ -190,6 +190,7 @@ jobs:
                 const targetAllTokens = tokenize(`${issue.title || ""} ${issue.body || ""}`);
                 const relatedIssues = [];
                 let highOverlap = false;
+                let checkedIssueCount = 0;
 
                 try {
                   const openIssues = await github.paginate(github.rest.issues.listForRepo, {
@@ -202,6 +203,7 @@ jobs:
                     if (other.pull_request) continue;
                     if (other.number === issue.number) continue;
                     if ((other.body || "").includes("<!-- eozka-maintainer-dashboard -->")) continue;
+                    checkedIssueCount++;
 
                     const otherTitleTokens = tokenize(other.title);
                     const otherAllTokens = tokenize(`${other.title || ""} ${other.body || ""}`);
@@ -256,24 +258,27 @@ jobs:
                   ? [
                       ``,
                       `> [!WARNING]`,
-                      `> **Possible related open issue(s) detected:**`,
+                      `> **Possible related open issue(s) detected (checked ${checkedIssueCount} open issue(s)):**`,
                       ...relatedIssues.slice(0, 5).map((r) => `> - #${r.number} - ${r.title} (${r.similarity}% match)`),
                     ]
-                  : [];
-
-                // For maintainers/CODEOWNERS, stay quiet unless a duplicate/related open issue was detected
-                if (isMaintainer && relatedIssues.length === 0) {
-                  return;
-                }
+                  : [
+                      ``,
+                      `**Duplicate Check:** Checked ${checkedIssueCount} open issue(s) - no matching or duplicate issues found.`,
+                    ];
 
                 const baseAsset = "https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets";
+                const labelsSummary = desiredLabels.size > 0
+                  ? `Labels: ${[...desiredLabels].map((l) => `\`${l}\``).join(" ")}`
+                  : "Labels: _None_";
                 const commentBodyLines = isMaintainer
                   ? [
                       marker,
                       `<p align="left">`,
                       `  <img src="${baseAsset}/eOzka-Monogram-Badge.svg" width="24" align="absmiddle" alt="eOzka" />`,
-                      `  &nbsp;<strong>eOzka Bot - Related Issues Check</strong>`,
+                      `  &nbsp;<strong>eOzka Bot - Issue Check</strong>`,
                       `</p>`,
+                      ``,
+                      `Maintainer issue detected (@${author}). ${labelsSummary}`,
                       ...relatedSection,
                     ]
                   : [
