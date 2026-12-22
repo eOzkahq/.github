@@ -1123,6 +1123,46 @@ jobs:
 
             const secSvg = (uniqueSecrets.length === 0 && uniqueSecurity.length === 0) ? "sec-pass.svg" : "sec-fail.svg";
             const secText = (uniqueSecrets.length === 0 && uniqueSecurity.length === 0) ? "Clean" : `${uniqueSecrets.length + uniqueSecurity.length} alert(s)`;
+
+            const riskReasons = [];
+            if (uniqueSecrets.length > 0) riskReasons.push("Secret leak finding(s) detected");
+            if (uniqueSecurity.length > 0) riskReasons.push("High-risk security pattern(s) detected");
+            if (hasMergeConflict) riskReasons.push(`Merge conflict with \`${pr.base.ref}\``);
+            if (touchesSensitiveArea) riskReasons.push("Touches workflows, auth, security, or dependency files");
+            if (totalChanges >= 300) riskReasons.push(`Large diff (${totalChanges} lines changed)`);
+            if (hasSourceChanges && !hasTestChanges) riskReasons.push("Source files modified without test updates");
+            if (riskReasons.length === 0) riskReasons.push("No elevated risk triggers detected");
+
+            const healthDeductions = [];
+            if (!titlePass) healthDeductions.push("-15 (PR title does not follow Conventional Commits)");
+            if (!bodyPass) healthDeductions.push("-15 (PR description is missing or too short)");
+            if (hasMergeConflict) healthDeductions.push("-15 (Merge conflict with base branch)");
+            if (uniqueSecrets.length > 0) healthDeductions.push("-40 (Secret leak finding(s))");
+            if (uniqueSecurity.length > 0) healthDeductions.push("-25 (High-risk security pattern(s))");
+            if (uniqueHygiene.length > 0) healthDeductions.push(`-${Math.min(10, uniqueHygiene.length * 5)} (Hygiene advisory/debug findings)`);
+            if (totalChanges >= 500) healthDeductions.push("-5 (Large diff >= 500 lines)");
+
+            const metricsGuideBlock = [
+              `<details>`,
+              `<summary><strong>Metrics &amp; Risk Evaluation Guide</strong></summary>`,
+              ``,
+              `**This PR's Evaluation**`,
+              `- **Risk (${mergeRisk} ${riskLevel}/5):** ${riskReasons.join("; ")}.`,
+              `- **Effort (${effort}/5):** ${files.length} file(s), ${totalChanges} line(s) changed.`,
+              `- **Health (${score}/100, Grade ${grade}):** ${healthDeductions.length > 0 ? `Starts at 100, deductions: ${healthDeductions.join(", ")}.` : "Starts at 100 with zero deductions."}`,
+              `- **Security (${secText}):** ${uniqueSecrets.length} secret finding(s), ${uniqueSecurity.length} security pattern finding(s).`,
+              ``,
+              `**How Metrics Are Evaluated**`,
+              `| Metric | Scale / Levels | Evaluation Criteria |`,
+              `|:---|:---|:---|`,
+              `| **Risk** | \`1\` Minimal, \`2\` Low, \`3\` Moderate, \`4\` High, \`5\` Critical | \`5\` secret leaks; \`4\` security patterns; \`3\` merge conflicts, workflows/auth/deps, or >=300 lines; \`2\` source changes without tests; \`1\` clean/low-impact |`,
+              `| **Effort** | \`1\` to \`5\` | \`1\` (<15 lines), \`2\` (15+ lines), \`3\` (50+ lines or 4+ files), \`4\` (200+ lines or 8+ files), \`5\` (500+ lines or 15+ files) |`,
+              `| **Health** | \`100\` down to \`0\` (Grades \`A\` >=90, \`B\` >=75, \`C\` >=60, \`D\` >=40, \`F\` <40) | Starts at 100; deducts for title (-15), description (-15), merge conflict (-15), secrets (-40), security (-25), hygiene (-5 each, max -10), >=500 lines (-5) |`,
+              `| **Security** | \`Clean\` or \`N alert(s)\` | Static scan for leaked keys/tokens/env files and high-risk code patterns across added diff lines |`,
+              ``,
+              `</details>`,
+            ].join("\n");
+
             const commentBody = [
               marker,
               `<p align="left">`,
@@ -1154,6 +1194,7 @@ jobs:
               walkthroughBlock,
               preMergeBlock,
               ...(aiPromptBlock ? [aiPromptBlock] : []),
+              metricsGuideBlock,
               tipsBlock,
               ``,
               `- **Author:** @${author} | **Labels:** ${labelsDisplay || "_None_"} | **Assigned:** ${assigneesDisplay}${hygieneLine}`,
