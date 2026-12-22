@@ -71,9 +71,9 @@ jobs:
 
             let pr = context.payload.pull_request;
             let prNumber = pr ? pr.number : (context.payload.issue ? context.payload.issue.number : null);
-            const isCommentEvent = context.event_name === "issue_comment";
+            const isCommentEvent = context.eventName === "issue_comment";
 
-            if (!pr && context.event_name === "workflow_run") {
+            if (!pr && context.eventName === "workflow_run") {
               const wfRun = context.payload.workflow_run;
               const linkedPrs = (wfRun && wfRun.pull_requests) || [];
               if (linkedPrs.length > 0) {

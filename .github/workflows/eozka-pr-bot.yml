@@ -62,7 +62,7 @@ jobs:
             const { owner, repo } = context.repo;
             let pr = context.payload.pull_request;
 
-            if (!pr && context.event_name === "workflow_run") {
+            if (!pr && context.eventName === "workflow_run") {
               const wfRun = context.payload.workflow_run;
               const linkedPrs = (wfRun && wfRun.pull_requests) || [];
               if (linkedPrs.length > 0) {
