@@ -80,14 +80,30 @@ export default {
     if (!(await verifySignature(env.GITHUB_WEBHOOK_SECRET, rawBody, sig))) {
       return new Response("Invalid signature", { status: 401 });
     }
-    if (event !== "pull_request") return new Response("Ignored event", { status: 200 });
+    if (event !== "pull_request" && event !== "issue_comment") {
+      return new Response("Ignored event", { status: 200 });
+    }
 
     const payload = JSON.parse(rawBody);
-    if (!TRIGGER_ACTIONS.has(payload.action)) return new Response("Ignored action", { status: 200 });
+    let prNumber = null;
+    let reactCommentId = null;
+
+    if (event === "pull_request") {
+      if (!TRIGGER_ACTIONS.has(payload.action)) return new Response("Ignored action", { status: 200 });
+      prNumber = payload.pull_request.number;
+    } else if (event === "issue_comment") {
+      if (payload.action !== "created" || !payload.issue || !payload.issue.pull_request) {
+        return new Response("Ignored comment", { status: 200 });
+      }
+      const cBody = (payload.comment && payload.comment.body || "").trim().toLowerCase();
+      const isReviewCmd = cBody === "/review" || cBody.startsWith("/review ") || cBody.includes("@eozka-bot review");
+      if (!isReviewCmd) return new Response("Ignored non-review comment", { status: 200 });
+      prNumber = payload.issue.number;
+      reactCommentId = payload.comment.id;
+    }
 
     const owner = payload.repository.owner.login;
     const repo = payload.repository.name;
-    const prNumber = payload.pull_request.number;
     const installationId = payload.installation.id;
 
     const jwt = await createAppJwt(env.EOZKA_BOT_APP_ID, env.EOZKA_BOT_PRIVATE_KEY);
@@ -96,6 +112,15 @@ export default {
       jwt,
       "POST"
     );
+
+    if (reactCommentId) {
+      await ghFetch(
+        `https://api.github.com/repos/${owner}/${repo}/issues/comments/${reactCommentId}/reactions`,
+        token,
+        "POST",
+        { content: "eyes" }
+      ).catch(() => {});
+    }
 
     const baseAsset = "https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets";
     const placeholder = [

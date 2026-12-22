@@ -15,6 +15,9 @@ on:
       EOZKA_BOT_PRIVATE_KEY:
         description: "GitHub App private key for eOzka Bot (optional; falls back to GITHUB_TOKEN)"
         required: false
+      GEMINI_API_KEY:
+        description: "Google AI Studio Gemini API key for deep code review (optional; falls back to GitHub Models)"
+        required: false
 
 permissions:
   contents: read
@@ -58,6 +61,7 @@ jobs:
         env:
           STRICT_CHECKS: ${{ inputs.strict }}
           GITHUB_MODELS_TOKEN: ${{ github.token }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         with:
           github-token: ${{ steps.app-token.outputs.token || github.token }}
           script: |
@@ -160,12 +164,14 @@ jobs:
               ].join("\n");
               if (existing) {
                 triageCommentId = existing.id;
-                await github.rest.issues.updateComment({
-                  owner,
-                  repo,
-                  comment_id: triageCommentId,
-                  body: scanningBody,
-                });
+                if (!(existing.body || "").includes("AUGMENTING SENTIENT")) {
+                  await github.rest.issues.updateComment({
+                    owner,
+                    repo,
+                    comment_id: triageCommentId,
+                    body: scanningBody,
+                  });
+                }
               } else {
                 const created = await github.rest.issues.createComment({
                   owner,
@@ -639,75 +645,102 @@ jobs:
 
             const allChecksPassed = checks.every((c) => c.pass);
 
-            // Optional free AI code review via GitHub Models (falls back cleanly if unavailable)
+            // Optional free AI deep code review (Gemini 2.5 Flash first, then GitHub Models, then deterministic fallback)
             let aiSummary = null;
             let aiFileSummaries = {};
+            const geminiKey = process.env.GEMINI_API_KEY;
             const modelsToken = process.env.GITHUB_MODELS_TOKEN;
-            if (modelsToken && files.length > 0 && !isBotAuthor) {
+            const aiSystemPrompt = "You are a senior staff engineer reviewing a GitHub Pull Request. Respond ONLY with valid JSON: {\"summary\": \"2 concise technical sentences describing what this PR actually changes and any bounded concerns (no filler, no middots, no em-dashes).\", \"file_summaries\": {\"<path>\": \"1 concise sentence on what changed in this file\"}, \"inline_comments\": [{\"path\": \"<path>\", \"line\": 10, \"category\": \"bug_risk|security|performance|maintainability\", \"title\": \"Short 3-6 word title\", \"body\": \"Actionable explanation and concrete fix.\"}]}. Only include inline_comments for real bugs, security issues, race conditions, or broken logic on added lines (+ lines). Max 5 inline_comments.";
+
+            if ((geminiKey || modelsToken) && files.length > 0 && !isBotAuthor) {
               try {
                 const diffBudget = [];
-                let budgetLeft = 14000;
-                for (const f of files.slice(0, 12)) {
+                let budgetLeft = geminiKey ? 32000 : 14000;
+                for (const f of files.slice(0, geminiKey ? 20 : 12)) {
                   if (!f.patch) continue;
-                  const snippet = f.patch.slice(0, Math.min(2500, budgetLeft));
+                  const snippet = f.patch.slice(0, Math.min(4000, budgetLeft));
                   diffBudget.push(`--- ${f.filename} (${f.status}, +${f.additions}/-${f.deletions}) ---\n${snippet}`);
                   budgetLeft -= snippet.length;
                   if (budgetLeft <= 400) break;
                 }
                 if (diffBudget.length > 0) {
-                  const aiRes = await fetch("https://models.github.ai/inference/chat/completions", {
-                    method: "POST",
-                    headers: {
-                      "Authorization": `Bearer ${modelsToken}`,
-                      "Content-Type": "application/json",
-                    },
-                    body: JSON.stringify({
-                      model: "openai/gpt-4.1-mini",
-                      temperature: 0.2,
-                      response_format: { type: "json_object" },
-                      messages: [
-                        {
-                          role: "system",
-                          content: "You are a senior staff engineer reviewing a GitHub Pull Request. Respond ONLY with valid JSON: {\"summary\": \"2 concise technical sentences describing what this PR actually changes and any bounded concerns (no filler, no middots, no em-dashes).\", \"file_summaries\": {\"<path>\": \"1 concise sentence on what changed in this file\"}, \"inline_comments\": [{\"path\": \"<path>\", \"line\": 10, \"category\": \"bug_risk|security|performance|maintainability\", \"title\": \"Short 3-6 word title\", \"body\": \"Actionable explanation and concrete fix.\"}]}. Only include inline_comments for real bugs, security issues, race conditions, or broken logic on added lines (+ lines). Max 5 inline_comments.",
-                        },
-                        {
-                          role: "user",
-                          content: `PR Title: ${pr.title}\nPR Description:\n${cleanBody.slice(0, 1500)}\n\nDiff:\n${diffBudget.join("\n\n")}`,
-                        },
-                      ],
-                    }),
-                  });
-                  if (aiRes.ok) {
-                    const aiData = await aiRes.json();
-                    const rawText = aiData.choices && aiData.choices[0] && aiData.choices[0].message && aiData.choices[0].message.content;
-                    if (rawText) {
-                      const parsed = JSON.parse(rawText);
-                      if (parsed.summary && typeof parsed.summary === "string") {
-                        aiSummary = parsed.summary.trim();
+                  const userPrompt = `PR Title: ${pr.title}\nPR Description:\n${cleanBody.slice(0, 2000)}\n\nDiff:\n${diffBudget.join("\n\n")}`;
+                  let rawText = null;
+
+                  if (geminiKey) {
+                    const gRes = await fetch(
+                      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+                      {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          systemInstruction: { parts: [{ text: aiSystemPrompt }] },
+                          contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+                          generationConfig: {
+                            temperature: 0.2,
+                            responseMimeType: "application/json",
+                          },
+                        }),
                       }
-                      if (parsed.file_summaries && typeof parsed.file_summaries === "object") {
-                        aiFileSummaries = parsed.file_summaries;
-                      }
-                      if (Array.isArray(parsed.inline_comments)) {
-                        for (const ic of parsed.inline_comments.slice(0, 5)) {
-                          if (ic && ic.path && Number.isInteger(ic.line) && ic.line > 0 && ic.body) {
-                            const cat = ic.category || "bug_risk";
-                            const title = ic.title ? `${ic.title} - ` : "";
-                            inlineFindings.push({
-                              path: ic.path,
-                              line: ic.line,
-                              body: `**issue (${cat}):** ${title}${ic.body}`,
-                            });
-                          }
+                    );
+                    if (gRes.ok) {
+                      const gData = await gRes.json();
+                      rawText = gData.candidates && gData.candidates[0] && gData.candidates[0].content && gData.candidates[0].content.parts && gData.candidates[0].content.parts[0] && gData.candidates[0].content.parts[0].text;
+                    } else {
+                      core.info(`Gemini API returned HTTP ${gRes.status}; falling back.`);
+                    }
+                  }
+
+                  if (!rawText && modelsToken) {
+                    const aiRes = await fetch("https://models.github.ai/inference/chat/completions", {
+                      method: "POST",
+                      headers: {
+                        "Authorization": `Bearer ${modelsToken}`,
+                        "Content-Type": "application/json",
+                      },
+                      body: JSON.stringify({
+                        model: "openai/gpt-4.1-mini",
+                        temperature: 0.2,
+                        response_format: { type: "json_object" },
+                        messages: [
+                          { role: "system", content: aiSystemPrompt },
+                          { role: "user", content: userPrompt },
+                        ],
+                      }),
+                    });
+                    if (aiRes.ok) {
+                      const aiData = await aiRes.json();
+                      rawText = aiData.choices && aiData.choices[0] && aiData.choices[0].message && aiData.choices[0].message.content;
+                    } else {
+                      core.info(`GitHub Models returned HTTP ${aiRes.status}; using deterministic analyzer.`);
+                    }
+                  }
+
+                  if (rawText) {
+                    const parsed = JSON.parse(rawText);
+                    if (parsed.summary && typeof parsed.summary === "string") {
+                      aiSummary = parsed.summary.trim();
+                    }
+                    if (parsed.file_summaries && typeof parsed.file_summaries === "object") {
+                      aiFileSummaries = parsed.file_summaries;
+                    }
+                    if (Array.isArray(parsed.inline_comments)) {
+                      for (const ic of parsed.inline_comments.slice(0, 5)) {
+                        if (ic && ic.path && Number.isInteger(ic.line) && ic.line > 0 && ic.body) {
+                          const cat = ic.category || "bug_risk";
+                          const title = ic.title ? `${ic.title} - ` : "";
+                          inlineFindings.push({
+                            path: ic.path,
+                            line: ic.line,
+                            body: `**issue (${cat}):** ${title}${ic.body}`,
+                          });
                         }
                       }
                     }
-                  } else {
-                    core.info(`GitHub Models returned HTTP ${aiRes.status}; using deterministic analyzer.`);
                   }
                 }
               } catch (aiErr) {
-                core.info(`GitHub Models skipped: ${aiErr.message}`);
+                core.info(`AI review skipped: ${aiErr.message}`);
               }
             }
 

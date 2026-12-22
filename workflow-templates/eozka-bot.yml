@@ -25,6 +25,7 @@ jobs:
     secrets:
       EOZKA_BOT_APP_ID: ${{ secrets.EOZKA_BOT_APP_ID }}
       EOZKA_BOT_PRIVATE_KEY: ${{ secrets.EOZKA_BOT_PRIVATE_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 
   cla-bot:
     if: >
