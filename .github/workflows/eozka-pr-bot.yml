@@ -701,10 +701,32 @@ jobs:
 
                   if (geminiKey) {
                     const usePro = totalChanges >= 150 || touchesSensitiveArea || uniqueSecurity.length > 0;
-                    const geminiModels = usePro
-                      ? ["gemini-2.5-pro", "gemini-2.5-flash"]
-                      : ["gemini-2.5-flash"];
-                    for (const modelName of geminiModels) {
+                    let geminiModels = usePro
+                      ? ["gemini-3.8-flash", "gemini-2.5-pro", "gemini-2.5-flash"]
+                      : ["gemini-3.8-flash", "gemini-2.5-flash"];
+
+                    try {
+                      const listRes = await fetch(
+                        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(geminiKey)}`
+                      );
+                      if (listRes.ok) {
+                        const listData = await listRes.json();
+                        const genModels = (listData.models || [])
+                          .filter((m) => (m.supportedGenerationMethods || []).includes("generateContent"))
+                          .map((m) => (m.name || "").replace(/^models\//, ""))
+                          .filter((n) => n.startsWith("gemini-") && !n.includes("lite") && !n.includes("image") && !n.includes("tts") && !n.includes("embedding"));
+                        const proModels = genModels.filter((n) => n.includes("pro")).sort().reverse();
+                        const flashModels = genModels.filter((n) => n.includes("flash")).sort().reverse();
+                        const discovered = usePro
+                          ? [...proModels.slice(0, 2), ...flashModels.slice(0, 2)]
+                          : [...flashModels.slice(0, 2), ...proModels.slice(0, 1)];
+                        if (discovered.length > 0) {
+                          geminiModels = [...new Set([...discovered, ...geminiModels])];
+                        }
+                      }
+                    } catch (_) {}
+
+                    for (const modelName of geminiModels.slice(0, 4)) {
                       const gRes = await fetch(
                         `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(geminiKey)}`,
                         {
@@ -751,8 +773,13 @@ jobs:
                       }),
                     });
                     if (aiRes.ok) {
-                      const aiData = await aiRes.json();
-                      rawText = aiData.choices && aiData.choices[0] && aiData.choices[0].message && aiData.choices[0].message.content;
+                      const aiText = await aiRes.text();
+                      try {
+                        const aiData = JSON.parse(aiText);
+                        rawText = aiData.choices && aiData.choices[0] && aiData.choices[0].message && aiData.choices[0].message.content;
+                      } catch (_) {
+                        core.info("GitHub Models returned non-JSON response; using deterministic analyzer.");
+                      }
                     } else {
                       core.info(`GitHub Models returned HTTP ${aiRes.status}; using deterministic analyzer.`);
                     }
@@ -987,7 +1014,10 @@ jobs:
               `  &nbsp;<strong>Security:</strong> ${secText}`,
               `</p>`,
               ``,
-              riskNarrative,
+              `**PR Summary:** ${riskNarrative}`,
+              ...(inlineFindings.length > 0
+                ? [``, `**Issues Found (${inlineFindings.length}):** Posted as inline review comments (see **Prompt for AI Agents** below).`]
+                : []),
               ``,
               walkthroughBlock,
               preMergeBlock,
