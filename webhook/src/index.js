@@ -85,6 +85,9 @@ export default {
     }
 
     const payload = JSON.parse(rawBody);
+    if (payload.repository && payload.repository.private) {
+      return new Response("Ignored private repo", { status: 200 });
+    }
     let prNumber = null;
     let reactCommentId = null;
 
