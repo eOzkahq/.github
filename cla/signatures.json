@@ -15,6 +15,15 @@
       "signed_at": "2026-12-22T08:00:00.000Z",
       "pr_url": "https://github.com/eOzkahq/.github/blob/main/CLA.md",
       "version": "1.0"
+    },
+    {
+      "username": "eozka-bot[bot]",
+      "user_id": 372066274,
+      "signed_at": "2026-12-25T09:48:40.097Z",
+      "pr_url": "https://github.com/eOzkahq/AutoDeploy/pull/74",
+      "comment_url": "https://github.com/eOzkahq/AutoDeploy/pull/74#issuecomment-8062697271",
+      "comment_id": 8062697271,
+      "version": "1.0"
     }
   ]
 }
