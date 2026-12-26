@@ -14,7 +14,7 @@
   <circle cx="40" cy="38" r="18" fill="none" stroke="#d4b23c" stroke-width="2" stroke-dasharray="28 16">
     <animateTransform attributeName="transform" type="rotate" from="0 40 38" to="360 40 38" dur="2.2s" repeatCount="indefinite"/>
   </circle>
-  <text x="40" y="43" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="14" font-weight="800" fill="#211a57">eO</text>
+  <text x="40" y="38" dominant-baseline="central" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="14" font-weight="800" fill="#211a57">eO</text>
   <text x="76" y="29" font-family="ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace" font-size="13" font-weight="700" letter-spacing="1.5" fill="#d4b23c">AUGMENTING SENTIENT</text>
   <text x="76" y="46" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-size="12" fill="#e2e8f0">eOzka Bot is reviewing diff, security, and checks...</text>
   <rect x="76" y="54" width="360" height="6" rx="3" fill="#312878"/>
