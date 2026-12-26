@@ -182,6 +182,7 @@ jobs:
 
             const prMaint = prRows.filter((r) => r.waiting === "maintainer");
             const prAuth = prRows.filter((r) => r.waiting === "author");
+            const agingPrs = prMaint.filter((r) => r.days >= 7).sort((a, b) => b.days - a.days);
             const formatPrTable = (list) => list.length === 0 ? ["_None._"] : [
               "| Pull request | Author | Days | CI | Linked | Why |",
               "|---|---|---:|---|---|---|",
@@ -193,6 +194,14 @@ jobs:
               ...list.map((r) => `| [#${r.num}](${r.url}) ${cell(r.title)} | @${r.author} | ${r.days} | ${r.waiting} | ${cell(r.why)} |`),
             ];
 
+            const agingAlertBlock = agingPrs.length > 0
+              ? [
+                  `> [!WARNING]`,
+                  `> **Aging PRs waiting on maintainers (>= 7 days):** ${agingPrs.map((r) => `[#${r.num}](${r.url}) (${r.days}d)`).join(", ")}`,
+                  ``,
+                ]
+              : [];
+
             const baseAsset = "https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets";
             const body = [
               MARKER,
@@ -203,6 +212,7 @@ jobs:
               ``,
               `**Updated:** ${new Date(now).toISOString().slice(0, 16).replace("T", " ")} UTC | **Open PRs:** ${prRows.length} (${prMaint.length} waiting on maintainers, ${prAuth.length} on authors) | **Open Issues:** ${issueRows.length}`,
               ``,
+              ...agingAlertBlock,
               `### PRs Waiting on Maintainers (${prMaint.length})`,
               ...formatPrTable(prMaint),
               ``,
