@@ -1,0 +1,24 @@
+name: Test eOzka Bot Helpers
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - ".github/scripts/**"
+      - "test/**"
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    name: Run Node Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run tests
+        run: node --test test/*.test.js
