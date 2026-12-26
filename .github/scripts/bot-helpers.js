@@ -470,6 +470,11 @@ function findRelatedIssues(targetIssue, openIssues = []) {
 }
 
 function buildScanningPlaceholder(baseAsset, marker) {
+  const W = "\x1b[1;37m";
+  const B = "\x1b[1;34m";
+  const G = "\x1b[1;33m";
+  const D = "\x1b[90m";
+  const R = "\x1b[0m";
   return [
     marker,
     `<p align="left">`,
@@ -477,12 +482,12 @@ function buildScanningPlaceholder(baseAsset, marker) {
     `  &nbsp;<strong>eOzka Bot</strong>`,
     `</p>`,
     ``,
-    "```text",
-    ` ▄▀▄ █ █ ▄▀▀ █▄ ▄█ █▀▀ █▄ █ ▀█▀ █ █▄ █ ▄▀▀   ▄▀▀ █▀▀ █▄ █ ▀█▀ █ █▀▀ █▄ █ ▀█▀`,
-    ` █▀█ █ █ █ ▀ █ ▀ █ █▀▀ █ ▀█  █  █ █ ▀█ █ ▀   ▀▀▄ █▀▀ █ ▀█  █  █ █▀▀ █ ▀█  █ `,
-    ` ▀ ▀ ▀▀▀ ▀▀▀ ▀   ▀ ▀▀▀ ▀  ▀  ▀  ▀ ▀  ▀ ▀▀▀   ▀▀▀ ▀▀▀ ▀  ▀  ▀  ▀ ▀▀▀ ▀  ▀  ▀ `,
+    "```ansi",
+    `${W} ⡎⠉⢱ ⡇ ⢸ ⡎⠉⠁ ⣷⣾ ⣏⠉ ⡷⣸ ⢹⠁ ⡇ ⡷⣸ ⡎⠉⠁   ⢎⠉⠁ ⣏⠉ ⡷⣸ ⢹⠁ ⡇ ⣏⠉ ⡷⣸ ⢹⠁${R}  ${B}⣿${G}⣿${R}`,
+    `${W} ⡏⠉⢹ ⡇ ⢸ ⡇⠑⡇ ⡏⢹ ⡏⠉ ⡇⠹ ⢸  ⡇ ⡇⠹ ⡇⠑⡇   ⠈⠑⡆ ⡏⠉ ⡇⠹ ⢸  ⡇ ⡏⠉ ⡇⠹ ⢸ ${R}  ${B}⠿${G}⠿${R}`,
+    `${W} ⠁ ⠈ ⠉⠉⠁ ⠉⠉⠁ ⠁ ⠁ ⠉⠉ ⠁ ⠁ ⠈  ⠁ ⠁ ⠁ ⠉⠉⠁   ⠉⠉⠁ ⠉⠉ ⠁ ⠁ ⠈  ⠁ ⠉⠉ ⠁ ⠁ ⠈ ${R}  ${B}⠛${G}⠛${R}`,
     ``,
-    ` [●○○] Analyzing diff, security & pre-merge checks...`,
+    ` ${B}[${G}●${D}○○${B}]${R} Analyzing diff, security & pre-merge checks...`,
     "```",
     ``,
     `<details>`,
