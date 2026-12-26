@@ -130,7 +130,7 @@ test("findRelatedIssues detects duplicate and related issues", () => {
 test("UI helpers render ASCII scanning banner and 4-column metrics table", () => {
   const scan = buildScanningPlaceholder("https://example.com/Assets", "<!-- marker -->");
   assert.ok(scan.includes("```ansi"));
-  assert.ok(scan.includes("⡎⠉⢱ ⡇ ⢸ ⡎⠉⠁"));
+  assert.ok(scan.includes(".oo. .  . .oo."));
   assert.ok(scan.includes("Analyzing diff, security & pre-merge checks"));
   const table = buildMetricsTableHtml({
     baseAsset: "https://example.com/Assets",
