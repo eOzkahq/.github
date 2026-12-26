@@ -66,7 +66,7 @@ jobs:
         with:
           github-token: ${{ steps.app-token.outputs.token || github.token }}
           script: |
-            const LABEL = "waiting on author";
+            const WAIT_LABELS = ["waiting on author", "status:waiting-on-author"];
             const REMIND_AFTER_DAYS = parseInt(process.env.REMIND_DAYS || "14", 10);
             const CLOSE_AFTER_DAYS = parseInt(process.env.CLOSE_DAYS || "30", 10);
             const MARKER = "<!-- eozka-waiting-on-author-reminder -->";
@@ -76,12 +76,25 @@ jobs:
             const { owner, repo } = context.repo;
             const latest = (a, b) => (a === null || b > a ? b : a);
 
-            const items = await github.paginate(github.rest.issues.listForRepo, {
-              owner, repo, state: "open", labels: LABEL, per_page: 100,
-            });
+            const seenNumbers = new Set();
+            const items = [];
+            for (const lbl of WAIT_LABELS) {
+              const batch = await github.paginate(github.rest.issues.listForRepo, {
+                owner, repo, state: "open", labels: lbl, per_page: 100,
+              });
+              for (const it of batch) {
+                if (!seenNumbers.has(it.number)) {
+                  seenNumbers.add(it.number);
+                  items.push(it);
+                }
+              }
+            }
 
             for (const item of items) {
-              if (!item.labels.some((l) => (typeof l === "string" ? l : l.name) === LABEL)) continue;
+              const matchedLabels = item.labels
+                .map((l) => (typeof l === "string" ? l : l.name))
+                .filter((name) => WAIT_LABELS.includes(name));
+              if (matchedLabels.length === 0) continue;
               const kind = item.pull_request ? "pull request" : "issue";
               const author = item.user.login;
 
@@ -90,7 +103,7 @@ jobs:
               });
               let labelledAt = null;
               for (const ev of timeline) {
-                if (ev.event === "labeled" && ev.label && ev.label.name === LABEL) {
+                if (ev.event === "labeled" && ev.label && matchedLabels.includes(ev.label.name)) {
                   labelledAt = latest(labelledAt, Date.parse(ev.created_at));
                 }
               }
