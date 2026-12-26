@@ -233,7 +233,7 @@ jobs:
                 triageCommentId = existing.id;
                 const shaMatch = (existing.body || "").match(/<!--\s*eozka-pr-bot:sha=([0-9a-f]+)\s*-->/i);
                 if (shaMatch) previousReviewedSha = shaMatch[1];
-                if (!(existing.body || "").includes("eozka-scanning.svg")) {
+                if (!(existing.body || "").includes("Analyzing diff, security & pre-merge checks")) {
                   await github.rest.issues.updateComment({
                     owner,
                     repo,
