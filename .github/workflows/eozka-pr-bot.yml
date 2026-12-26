@@ -67,14 +67,41 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             let pr = context.payload.pull_request;
+            let commentCmd = null;
+
+            // Load shared helpers from eOzkahq/.github
+            const helperRes = await github.rest.repos.getContent({
+              owner: "eOzkahq",
+              repo: ".github",
+              path: ".github/scripts/bot-helpers.js",
+              ref: "main",
+            });
+            const helperCode = Buffer.from(helperRes.data.content, "base64").toString("utf8");
+            const mod = { exports: {} };
+            new Function("module", "exports", helperCode)(mod, mod.exports);
+            const {
+              parseSimpleConfig,
+              humanizeText,
+              scanDiffFiles,
+              computePrMetrics,
+              buildScanningPlaceholder,
+              buildMetricsTableHtml,
+            } = mod.exports;
 
             if (!pr && context.eventName === "issue_comment") {
-              const cBody = (context.payload.comment && context.payload.comment.body || "").trim().toLowerCase();
-              const isReviewCmd = cBody === "/review" || cBody.startsWith("/review ") || cBody.includes("@eozka-bot review");
-              if (!isReviewCmd) {
-                core.info("Comment is not a /review command; skipping.");
+              const cUser = context.payload.comment && context.payload.comment.user;
+              if (cUser && (cUser.type === "Bot" || (cUser.login || "").endsWith("[bot]"))) {
+                core.info("Ignoring bot comment.");
                 return;
               }
+              const cBody = (context.payload.comment && context.payload.comment.body || "").trim().toLowerCase();
+              const isReviewCmd = cBody === "/review" || cBody.startsWith("/review ") || cBody.includes("@eozka-bot review");
+              const isWaitingCmd = cBody === "/waiting" || cBody.startsWith("/waiting ");
+              if (!isReviewCmd && !isWaitingCmd) {
+                core.info("Comment is not a /review or /waiting command; skipping.");
+                return;
+              }
+              commentCmd = isWaitingCmd ? "waiting" : "review";
               await github.rest.reactions.createForIssueComment({
                 owner,
                 repo,
@@ -87,6 +114,10 @@ jobs:
                 pull_number: context.payload.issue.number,
               });
               pr = prRes.data;
+              if (pr.state === "closed") {
+                core.info(`PR #${pr.number} is already closed; skipping.`);
+                return;
+              }
             }
 
             if (!pr && context.eventName === "workflow_run") {
@@ -129,133 +160,6 @@ jobs:
             const marker = "<!-- eozka-pr-bot:triage -->";
             const baseAsset = "https://raw.githubusercontent.com/eOzkahq/.github/main/profile/Assets";
 
-            // Post or update animated scanning placeholder immediately so contributor sees live progress
-            let triageCommentId = null;
-            try {
-              const existingComments = await github.paginate(github.rest.issues.listComments, {
-                owner,
-                repo,
-                issue_number: prNumber,
-                per_page: 100,
-              });
-              const existing = existingComments.find((c) => c.body && c.body.includes(marker));
-              const scanningBody = [
-                marker,
-                `<p align="left">`,
-                `  <img src="${baseAsset}/eOzka-Monogram-Badge.svg" width="28" align="absmiddle" alt="eOzka" />`,
-                `  &nbsp;<strong>eOzka Bot - AUGMENTING SENTIENT</strong>`,
-                `</p>`,
-                ``,
-                "```text",
-                `[ ⣿⣤⣀  AUGMENTING SENTIENT  ⣀⣤⣿ ]`,
-                `[ ●●●○○○○○○○ ] Analyzing diff, security & pre-merge checks...`,
-                "```",
-                ``,
-                `<details>`,
-                `<summary><strong>Walkthrough</strong></summary>`,
-                ``,
-                `_Indexing changed files..._`,
-                `</details>`,
-                `<details>`,
-                `<summary><strong>Pre-merge checks</strong></summary>`,
-                ``,
-                `_Running automated checks..._`,
-                `</details>`,
-              ].join("\n");
-              if (existing) {
-                triageCommentId = existing.id;
-                if (!(existing.body || "").includes("AUGMENTING SENTIENT")) {
-                  await github.rest.issues.updateComment({
-                    owner,
-                    repo,
-                    comment_id: triageCommentId,
-                    body: scanningBody,
-                  });
-                }
-              } else {
-                const created = await github.rest.issues.createComment({
-                  owner,
-                  repo,
-                  issue_number: prNumber,
-                  body: scanningBody,
-                });
-                triageCommentId = created.data.id;
-              }
-            } catch (e) {
-              core.warning(`Scanning placeholder warning: ${e.message}`);
-            }
-
-            // --- Minimal YAML-subset parser for eozka-bot.yml ---
-            function parseSimpleConfig(raw) {
-              const cfg = {
-                maintainers: [],
-                ai_testing_authors: [],
-                max_assignees: 1,
-                max_reviewers: 1,
-                min_description_length: 20,
-                conventional_commits: true,
-                strict_checks: true,
-                ai_skip_maintainers: true,
-                area_labels: {},
-              };
-              let section = null;
-              let currentArea = null;
-              for (const lineRaw of raw.split(/\r?\n/)) {
-                const line = lineRaw.replace(/\s+#.*$/, "").trimEnd();
-                if (!line.trim() || line.trim().startsWith("#")) continue;
-
-                if (/^maintainers:\s*$/.test(line)) {
-                  section = "maintainers";
-                  currentArea = null;
-                  continue;
-                }
-                if (/^ai_testing_authors:\s*$/.test(line)) {
-                  section = "ai_testing_authors";
-                  currentArea = null;
-                  continue;
-                }
-                if (/^area_labels:\s*$/.test(line)) {
-                  section = "area_labels";
-                  currentArea = null;
-                  continue;
-                }
-
-                const kv = line.match(/^([a-z_]+):\s*(.+)$/);
-                if (kv && !line.startsWith(" ")) {
-                  section = null;
-                  currentArea = null;
-                  const [, key, val] = kv;
-                  const cleanVal = val.replace(/^["']|["']$/g, "").trim();
-                  if (key === "max_assignees" || key === "max_reviewers" || key === "min_description_length") {
-                    cfg[key] = parseInt(cleanVal, 10) || cfg[key];
-                  } else if (key === "conventional_commits" || key === "strict_checks" || key === "ai_skip_maintainers") {
-                    cfg[key] = cleanVal === "true";
-                  }
-                  continue;
-                }
-
-                if (section === "maintainers") {
-                  const item = line.match(/^\s*-\s*(.+)$/);
-                  if (item) cfg.maintainers.push(item[1].replace(/^["']|["']$/g, "").trim());
-                } else if (section === "ai_testing_authors") {
-                  const item = line.match(/^\s*-\s*(.+)$/);
-                  if (item) cfg.ai_testing_authors.push(item[1].replace(/^["']|["']$/g, "").trim());
-                } else if (section === "area_labels") {
-                  const areaMatch = line.match(/^\s{2}["']?([^"':]+)["']?:\s*$/);
-                  if (areaMatch) {
-                    currentArea = areaMatch[1].trim();
-                    cfg.area_labels[currentArea] = [];
-                    continue;
-                  }
-                  const patMatch = line.match(/^\s{4}-\s*(.+)$/);
-                  if (patMatch && currentArea) {
-                    cfg.area_labels[currentArea].push(patMatch[1].replace(/^["']|["']$/g, "").trim());
-                  }
-                }
-              }
-              return cfg;
-            }
-
             async function fetchFile(targetOwner, targetRepo, path, ref) {
               try {
                 const res = await github.rest.repos.getContent({
@@ -281,6 +185,75 @@ jobs:
             const config = rawConfig ? parseSimpleConfig(rawConfig) : parseSimpleConfig("");
             if (config.maintainers.length === 0) config.maintainers = ["Inkesk-Dozing"];
 
+            // Check CODEOWNERS + maintainers
+            const codeownersSet = new Set();
+            for (const coPath of [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"]) {
+              const rawCo = await fetchFile(owner, repo, coPath, pr.base.ref);
+              if (rawCo) {
+                for (const m of rawCo.matchAll(/@([A-Za-z0-9-]+)(?![A-Za-z0-9-/])/g)) {
+                  codeownersSet.add(m[1].toLowerCase());
+                }
+                break;
+              }
+            }
+
+            // Handle /waiting slash command on PRs (maintainers/CODEOWNERS only)
+            if (commentCmd === "waiting") {
+              const actor = context.payload.comment.user.login;
+              const actorIsMaintainer =
+                config.maintainers.some((m) => m.toLowerCase() === actor.toLowerCase()) ||
+                codeownersSet.has(actor.toLowerCase());
+              if (actorIsMaintainer) {
+                const waitLbl = "status:waiting-on-author";
+                const hasWait = (pr.labels || []).some((l) => l.name === waitLbl || l.name === "waiting on author");
+                if (hasWait) {
+                  await github.rest.issues.removeLabel({ owner, repo, issue_number: prNumber, name: waitLbl }).catch(() => {});
+                  await github.rest.issues.removeLabel({ owner, repo, issue_number: prNumber, name: "waiting on author" }).catch(() => {});
+                } else {
+                  await github.rest.issues.createLabel({ owner, repo, name: waitLbl, color: "fbca04" }).catch(() => {});
+                  await github.rest.issues.addLabels({ owner, repo, issue_number: prNumber, labels: [waitLbl] }).catch(() => {});
+                }
+              }
+              return;
+            }
+
+            // Post or update animated scanning placeholder immediately so contributor sees live progress
+            let triageCommentId = null;
+            let previousReviewedSha = null;
+            try {
+              const existingComments = await github.paginate(github.rest.issues.listComments, {
+                owner,
+                repo,
+                issue_number: prNumber,
+                per_page: 100,
+              });
+              const existing = existingComments.find((c) => c.body && c.body.includes(marker));
+              const scanningBody = buildScanningPlaceholder(baseAsset, marker);
+              if (existing) {
+                triageCommentId = existing.id;
+                const shaMatch = (existing.body || "").match(/<!--\s*eozka-pr-bot:sha=([0-9a-f]+)\s*-->/i);
+                if (shaMatch) previousReviewedSha = shaMatch[1];
+                if (!(existing.body || "").includes("eozka-scanning.svg")) {
+                  await github.rest.issues.updateComment({
+                    owner,
+                    repo,
+                    comment_id: triageCommentId,
+                    body: scanningBody,
+                  });
+                }
+              } else {
+                const created = await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: prNumber,
+                  body: scanningBody,
+                });
+                triageCommentId = created.data.id;
+              }
+            } catch (e) {
+              core.warning(`Scanning placeholder warning: ${e.message}`);
+            }
+
             // 2. Fetch changed files via API (safe for fork PRs)
             const files = await github.paginate(github.rest.pulls.listFiles, {
               owner,
@@ -289,15 +262,12 @@ jobs:
               per_page: 100,
             });
 
-            let additions = 0;
-            let deletions = 0;
-            const filenames = [];
-            for (const f of files) {
-              additions += f.additions || 0;
-              deletions += f.deletions || 0;
-              filenames.push(f.filename);
-            }
-            const totalChanges = additions + deletions;
+            const diffScan = scanDiffFiles(files, { ignorePaths: config.ignore_paths });
+            const activeFiles = diffScan.activeFiles;
+            const additions = diffScan.additions;
+            const deletions = diffScan.deletions;
+            const totalChanges = diffScan.totalChanges;
+            const filenames = activeFiles.map((f) => f.filename);
 
             // 3. Determine labels to apply
             const desiredLabels = new Set();
@@ -434,10 +404,17 @@ jobs:
               }
             } catch (e) {}
 
-            // Sync labels cleanly (remove stale size/*, status:draft, or status:merge-conflict)
+            // Sync labels cleanly (remove stale size/*, type/*, configured area/*, status:draft, status:merge-conflict)
+            const configuredAreas = new Set(Object.keys(config.area_labels || {}));
             const currentLabels = (pr.labels || []).map((l) => l.name);
             for (const existing of currentLabels) {
               if (existing.startsWith("size/") && existing !== sizeLabel) {
+                await github.rest.issues.removeLabel({ owner, repo, issue_number: prNumber, name: existing }).catch(() => {});
+              }
+              if (existing.startsWith("type:") && !desiredLabels.has(existing)) {
+                await github.rest.issues.removeLabel({ owner, repo, issue_number: prNumber, name: existing }).catch(() => {});
+              }
+              if (configuredAreas.has(existing) && !desiredLabels.has(existing)) {
                 await github.rest.issues.removeLabel({ owner, repo, issue_number: prNumber, name: existing }).catch(() => {});
               }
               if (existing === "status:draft" && !pr.draft) {
@@ -568,121 +545,50 @@ jobs:
               detail: pr.draft ? "Marked as Draft (reviewers paused until ready)" : "Ready for review",
             });
 
-            // Fork-safe in-memory diff security, hygiene, walkthrough & inline review scan
-            const secretFindings = [];
-            const securityFindings = [];
-            const hygieneWarnings = [];
-            const inlineFindings = [];
-            const walkthroughRows = [];
-            let hasSourceChanges = false;
-            let hasTestChanges = false;
-            let touchesSensitiveArea = false;
+            // Fork-safe in-memory diff security, hygiene & inline review scan (via shared helpers)
+            const uniqueSecrets = diffScan.secretFindings;
+            const uniqueSecurity = diffScan.securityFindings;
+            const uniqueHygiene = diffScan.hygieneWarnings;
+            const inlineFindings = diffScan.inlineFindings;
+            const hasSourceChanges = diffScan.hasSourceChanges;
+            const hasTestChanges = diffScan.hasTestChanges;
+            const touchesSensitiveArea = diffScan.touchesSensitiveArea;
 
-            const secretRegexes = [
-              { label: "Private key block", re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/ },
-              { label: "GitHub token", re: /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/ },
-              { label: "AWS Access Key", re: /\bAKIA[0-9A-Z]{16}\b/ },
-              { label: "Hardcoded credential", re: /\b(?:api_key|secret_key|private_key|access_token|password)\s*[:=]\s*["'](?![<\s*]|example|changeme|your_|placeholder)[^"'\s]{10,}["']/i },
-            ];
-            const securityRegexes = [
-              { label: "Piped remote script (`curl|wget ... | sh/bash`)", re: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:ba)?sh\b/, advice: "Download the script first, verify its checksum/contents, and then execute." },
-              { label: "World-writable permissions (`chmod 777`)", re: /\bchmod\s+(?:-R\s+)?777\b/, advice: "Use least-privilege permissions such as `755` or `644`." },
-              { label: "Dynamic code execution (`eval` / `new Function`)", re: /\b(?:eval\s*\(|new\s+Function\s*\()/, advice: "Avoid `eval` / `new Function`; use a safe parser or explicit mapping." },
-              { label: "Unsafe DOM injection (`innerHTML` / `dangerouslySetInnerHTML`)", re: /(?:dangerouslySetInnerHTML|\.innerHTML\s*=)/, advice: "Sanitize HTML or use `textContent` / safe JSX rendering." },
-              { label: "Shell injection risk (`shell=True`)", re: /shell\s*=\s*True/, advice: "Pass an argument array with `shell=False` instead." },
-            ];
-
-            for (const f of files) {
-              const fname = f.filename || "";
-              const isDocOrTest = /\.(md|txt|rst)$/i.test(fname) || /(^|\/)(test|tests|__tests__|spec)\//i.test(fname);
-              const isTestFile = /(^|\/)(test|tests|__tests__|spec)\//i.test(fname) || /\.(test|spec)\.[^.]+$/i.test(fname);
-              const isSourceFile = /\.(ts|tsx|js|jsx|py|go|rs|java|cs|sh|ps1)$/i.test(fname) && !isTestFile;
-              if (isTestFile) hasTestChanges = true;
-              if (isSourceFile) hasSourceChanges = true;
-              if (/(\.github\/workflows\/|auth|security|dockerfile|package\.json|requirements\.txt|go\.mod)/i.test(fname)) {
-                touchesSensitiveArea = true;
-              }
-
-              const isEnvFile = /(^|\/)\.env(\.[^.]+)?$/i.test(fname) && !/\.(example|sample|template)$/i.test(fname);
-              const isKeyFile = /\.(pem|key|p12|pfx)$/i.test(fname);
-              if (isEnvFile || isKeyFile) {
-                secretFindings.push(`Sensitive file committed: \`${fname}\``);
-              }
-
-              const hunkContexts = [];
-              if (f.patch) {
-                let rightLine = 0;
-                for (const rawLine of f.patch.split(/\r?\n/)) {
-                  const hunkMatch = rawLine.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/);
-                  if (hunkMatch) {
-                    rightLine = parseInt(hunkMatch[1], 10);
-                    const ctx = (hunkMatch[2] || "").trim();
-                    if (ctx) hunkContexts.push(ctx.slice(0, 48));
-                    continue;
-                  }
-                  if (rawLine.startsWith("-") && !rawLine.startsWith("---")) continue;
-                  if (rawLine.startsWith("+") && !rawLine.startsWith("+++")) {
-                    const line = rawLine.slice(1);
-                    for (const sr of secretRegexes) {
-                      if (sr.re.test(line)) {
-                        secretFindings.push(`${sr.label} in \`${fname}\``);
-                        inlineFindings.push({
-                          path: fname,
-                          line: rightLine,
-                          body: `**issue (secret):** ${sr.label} detected on this line. Remove the credential and rotate it if already pushed.`,
-                        });
+            // Check linked closing issues for feat/fix PRs
+            let hasLinkedIssue = true;
+            if (titleMatch && /^(feat|fix)$/i.test(titleMatch[1])) {
+              try {
+                const linkData = await github.graphql(
+                  `query($owner: String!, $repo: String!, $num: Int!) {
+                    repository(owner: $owner, name: $repo) {
+                      pullRequest(number: $num) {
+                        closingIssuesReferences(first: 5) { nodes { number } }
                       }
                     }
-                    if (!isDocOrTest) {
-                      for (const sec of securityRegexes) {
-                        if (sec.re.test(line)) {
-                          securityFindings.push(`${sec.label} in \`${fname}\``);
-                          inlineFindings.push({
-                            path: fname,
-                            line: rightLine,
-                            body: `**issue (security):** ${sec.label}. ${sec.advice}`,
-                          });
-                        }
-                      }
-                      if (/\b(?:debugger;|pdb\.set_trace\()/.test(line)) {
-                        hygieneWarnings.push(`Debug statement in \`${fname}\``);
-                        inlineFindings.push({
-                          path: fname,
-                          line: rightLine,
-                          body: `**nitpick (hygiene):** Remove leftover debug breakpoint before merging.\n\`\`\`suggestion\n\`\`\``,
-                        });
-                      } else if (/\bconsole\.log\(/.test(line)) {
-                        hygieneWarnings.push(`Debug log in \`${fname}\``);
-                      }
-                      if (/\b(?:TODO|FIXME|HACK)\b/.test(line)) {
-                        hygieneWarnings.push(`Leftover TODO/FIXME in \`${fname}\``);
-                      }
-                    }
-                    if (fname.startsWith(".github/workflows/") && /\$\{\{\s*github\.event\.(?:issue|pull_request|comment)\./.test(line)) {
-                      securityFindings.push(`Untrusted \`github.event.*\` interpolation in workflow \`${fname}\``);
-                      inlineFindings.push({
-                        path: fname,
-                        line: rightLine,
-                        body: `**issue (security):** Avoid interpolating untrusted \`github.event.*\` directly inside \`run:\`; pass it through an \`env:\` variable first.`,
-                      });
-                    }
-                    rightLine += 1;
-                  } else if (!rawLine.startsWith("\\")) {
-                    rightLine += 1;
-                  }
-                }
-              }
-
-              if (walkthroughRows.length < 25) {
-                const uniqueCtx = [...new Set(hunkContexts)].slice(0, 2).join(", ");
-                const ctxText = uniqueCtx ? ` (\`${uniqueCtx}\`)` : "";
-                walkthroughRows.push(`| \`${fname}\` | ${f.status} | \`+${f.additions} / -${f.deletions}\`${ctxText} |`);
-              }
+                  }`,
+                  { owner, repo, num: prNumber }
+                );
+                const linkedNodes = linkData && linkData.repository && linkData.repository.pullRequest && linkData.repository.pullRequest.closingIssuesReferences && linkData.repository.pullRequest.closingIssuesReferences.nodes;
+                hasLinkedIssue = Array.isArray(linkedNodes) && linkedNodes.length > 0;
+              } catch (_) {}
             }
 
-            const uniqueSecrets = [...new Set(secretFindings)];
-            const uniqueSecurity = [...new Set(securityFindings)];
-            const uniqueHygiene = [...new Set(hygieneWarnings)];
+            // Incremental commit delta since last review
+            let incrementalNote = "";
+            if (previousReviewedSha && previousReviewedSha !== pr.head.sha) {
+              try {
+                const cmp = await github.rest.repos.compareCommits({
+                  owner,
+                  repo,
+                  base: previousReviewedSha,
+                  head: pr.head.sha,
+                });
+                const aheadBy = (cmp.data && cmp.data.ahead_by) || 0;
+                if (aheadBy > 0) {
+                  incrementalNote = `\n> **Incremental Update:** Reviewed ${aheadBy} new commit(s) since \`${previousReviewedSha.slice(0, 7)}\` → \`${pr.head.sha.slice(0, 7)}\`.`;
+                }
+              } catch (_) {}
+            }
 
             checks.push({
               name: "Secret Leak Guard",
@@ -709,42 +615,30 @@ jobs:
             });
 
             // Compute PR Health Score (0-100), Review Effort (1-5), and Merge Risk
-            let score = 100;
-            if (!titlePass) score -= 15;
-            if (!bodyPass) score -= 15;
-            if (hasMergeConflict) score -= 15;
-            if (uniqueSecrets.length > 0) score -= 40;
-            if (uniqueSecurity.length > 0) score -= 25;
-            if (uniqueHygiene.length > 0) score -= Math.min(10, uniqueHygiene.length * 5);
-            if (totalChanges >= 500) score -= 5;
-            score = Math.max(0, score);
-            const grade = score >= 90 ? "A" : score >= 75 ? "B" : score >= 60 ? "C" : score >= 40 ? "D" : "F";
-
-            let effort = 1;
-            if (totalChanges >= 500 || files.length >= 15) effort = 5;
-            else if (totalChanges >= 200 || files.length >= 8) effort = 4;
-            else if (totalChanges >= 50 || files.length >= 4) effort = 3;
-            else if (totalChanges >= 15) effort = 2;
-
-            let mergeRisk = "Minimal";
-            if (uniqueSecrets.length > 0) mergeRisk = "Critical";
-            else if (uniqueSecurity.length > 0) mergeRisk = "High";
-            else if (hasMergeConflict || touchesSensitiveArea || totalChanges >= 300) mergeRisk = "Moderate";
-            else if (hasSourceChanges && !hasTestChanges) mergeRisk = "Low";
+            const {
+              score,
+              grade,
+              effort,
+              mergeRisk,
+              riskLevel,
+              riskReasons,
+              healthDeductions,
+            } = computePrMetrics({
+              titlePass,
+              bodyPass,
+              hasMergeConflict,
+              secretCount: uniqueSecrets.length,
+              securityCount: uniqueSecurity.length,
+              hygieneCount: uniqueHygiene.length,
+              totalChanges,
+              fileCount: activeFiles.length,
+              touchesSensitiveArea,
+              hasSourceChanges,
+              hasTestChanges,
+            });
 
             const allChecksPassed = checks.every((c) => c.pass);
 
-            // Check CODEOWNERS + maintainers so AI tokens are reserved for external contributors
-            const codeownersSet = new Set();
-            for (const coPath of [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"]) {
-              const rawCo = await fetchFile(owner, repo, coPath, pr.base.ref);
-              if (rawCo) {
-                for (const m of rawCo.matchAll(/@([A-Za-z0-9-]+)(?![A-Za-z0-9-/])/g)) {
-                  codeownersSet.add(m[1].toLowerCase());
-                }
-                break;
-              }
-            }
             const isMaintainerOrOwner =
               config.maintainers.some((m) => m.toLowerCase() === author.toLowerCase()) ||
               codeownersSet.has(author.toLowerCase());
@@ -754,27 +648,6 @@ jobs:
             const shouldRunAi = !config.ai_skip_maintainers || !isMaintainerOrOwner || isTestingAuthor;
             if (!shouldRunAi) {
               core.info(`Skipping AI review for maintainer/CODEOWNER @${author} to conserve tokens.`);
-            }
-
-            // Humanizer post-processor (blader/humanizer style: no em-dashes, middots, or AI filler)
-            function humanizeText(text) {
-              if (!text) return "";
-              return String(text)
-                .replace(/\s*[—–]\s*/g, " - ")
-                .replace(/\s*·\s*/g, " | ")
-                .replace(/\b(?:Additionally|Furthermore|Moreover|Notably|Importantly),\s+/gi, "")
-                .replace(/\bIt is worth noting that\s+/gi, "")
-                .replace(/\bleverages\b/gi, "uses")
-                .replace(/\bleverage\b/gi, "use")
-                .replace(/\brobust\b/gi, "solid")
-                .replace(/\bseamless\b/gi, "smooth")
-                .replace(/\bseamlessly\b/gi, "smoothly")
-                .replace(/\bcomprehensive\b/gi, "full")
-                .replace(/\bpivotal\b/gi, "key")
-                .replace(/\bcrucial\b/gi, "important")
-                .replace(/\bvital\b/gi, "essential")
-                .replace(/\s{2,}/g, " ")
-                .trim();
             }
 
             // Optional free AI deep code review (Gemini Pro/Flash -> GitHub Models -> deterministic)
@@ -811,8 +684,8 @@ jobs:
                   if (geminiKey) {
                     const usePro = totalChanges >= 150 || touchesSensitiveArea || uniqueSecurity.length > 0;
                     let geminiModels = usePro
-                      ? ["gemini-3.8-flash", "gemini-2.5-pro", "gemini-2.5-flash"]
-                      : ["gemini-3.8-flash", "gemini-2.5-flash"];
+                      ? ["gemini-2.5-pro", "gemini-2.5-flash"]
+                      : ["gemini-2.5-flash"];
 
                     try {
                       const listRes = await fetch(
@@ -995,6 +868,12 @@ jobs:
             if (hasSourceChanges && !hasTestChanges) {
               advisories.push("Source files modified without test updates");
             }
+            if (!hasLinkedIssue) {
+              advisories.push("No linked closing issue (add `Fixes #<id>` if applicable)");
+            }
+            if (diffScan.ignoredCount > 0) {
+              advisories.push(`Skipped ${diffScan.ignoredCount} ignored file(s) via \`ignore_paths\``);
+            }
             if (hasMergeConflict) {
               advisories.push(`Merge conflict detected against \`${pr.base.ref}\``);
             }
@@ -1009,14 +888,6 @@ jobs:
               ? `\n- **Advisories:** ${advisories.join(" | ")}`
               : "";
 
-            const riskLevelMap = {
-              Minimal: 1,
-              Low: 2,
-              Moderate: 3,
-              High: 4,
-              Critical: 5,
-            };
-            const riskLevel = riskLevelMap[mergeRisk] || 1;
             const passedCount = checks.filter((c) => c.pass).length;
             const failedCount = checks.length - passedCount;
             const checksBadge = failedCount === 0 ? `${passedCount} passed` : `${failedCount} failed, ${passedCount} passed`;
@@ -1058,7 +929,7 @@ jobs:
               "Configuration": [],
             };
             const extractedNotes = [];
-            for (const f of files.slice(0, 30)) {
+            for (const f of activeFiles.slice(0, 30)) {
               const fn = f.filename || "";
               const diffHash = crypto.createHash("sha256").update(fn).digest("hex");
               const diffLink = `https://github.com/${owner}/${repo}/pull/${prNumber}/files#diff-${diffHash}`;
@@ -1074,7 +945,7 @@ jobs:
 
             const activeCategories = Object.entries(categoryBuckets).filter(([, items]) => items.length > 0);
             const fallbackBullets = [
-              `Updates ${files.length} file(s) (+${additions} / -${deletions}) across ${activeCategories.map(([c]) => c).join(", ") || "the repository"}.`,
+              `Updates ${activeFiles.length} file(s) (+${additions} / -${deletions}) across ${activeCategories.map(([c]) => c).join(", ") || "the repository"}.`,
               ...extractedNotes.slice(0, 2),
               uniqueSecrets.length === 0 && uniqueSecurity.length === 0
                 ? "Static secret and security scans passed with zero findings."
@@ -1136,31 +1007,14 @@ jobs:
               `<summary><strong>Tips and commands</strong></summary>`,
               ``,
               `- **Re-run review:** Comment \`/review\` (or \`@eozka-bot review\`) on this PR.`,
+              `- **Toggle waiting status:** Maintainers can comment \`/waiting\` on any PR or issue.`,
               `- **Re-check CLA:** Comment \`/recheck\` after signing the [eOzka CLA](https://github.com/eOzkahq/.github/blob/main/CLA.md).`,
-              `- **Configure repo rules:** Add \`.github/eozka-bot.yml\` on your default branch to customize maintainers and area labels.`,
+              `- **Configure repo rules:** Add \`.github/eozka-bot.yml\` on your default branch to customize maintainers, \`ignore_paths\`, and area labels.`,
               `</details>`,
             ].join("\n");
 
             const secSvg = (uniqueSecrets.length === 0 && uniqueSecurity.length === 0) ? "sec-pass.svg" : "sec-fail.svg";
             const secText = (uniqueSecrets.length === 0 && uniqueSecurity.length === 0) ? "Clean" : `${uniqueSecrets.length + uniqueSecurity.length} alert(s)`;
-
-            const riskReasons = [];
-            if (uniqueSecrets.length > 0) riskReasons.push("Secret leak finding(s) detected");
-            if (uniqueSecurity.length > 0) riskReasons.push("High-risk security pattern(s) detected");
-            if (hasMergeConflict) riskReasons.push(`Merge conflict with \`${pr.base.ref}\``);
-            if (touchesSensitiveArea) riskReasons.push("Touches workflows, auth, security, or dependency files");
-            if (totalChanges >= 300) riskReasons.push(`Large diff (${totalChanges} lines changed)`);
-            if (hasSourceChanges && !hasTestChanges) riskReasons.push("Source files modified without test updates");
-            if (riskReasons.length === 0) riskReasons.push("No elevated risk triggers detected");
-
-            const healthDeductions = [];
-            if (!titlePass) healthDeductions.push("-15 (PR title does not follow Conventional Commits)");
-            if (!bodyPass) healthDeductions.push("-15 (PR description is missing or too short)");
-            if (hasMergeConflict) healthDeductions.push("-15 (Merge conflict with base branch)");
-            if (uniqueSecrets.length > 0) healthDeductions.push("-40 (Secret leak finding(s))");
-            if (uniqueSecurity.length > 0) healthDeductions.push("-25 (High-risk security pattern(s))");
-            if (uniqueHygiene.length > 0) healthDeductions.push(`-${Math.min(10, uniqueHygiene.length * 5)} (Hygiene advisory/debug findings)`);
-            if (totalChanges >= 500) healthDeductions.push("-5 (Large diff >= 500 lines)");
 
             const metricsGuideBlock = [
               `<details>`,
@@ -1168,7 +1022,7 @@ jobs:
               ``,
               `**This PR's Evaluation**`,
               `- **Risk (${mergeRisk} ${riskLevel}/5):** ${riskReasons.join("; ")}.`,
-              `- **Effort (${effort}/5):** ${files.length} file(s), ${totalChanges} line(s) changed.`,
+              `- **Effort (${effort}/5):** ${activeFiles.length} file(s), ${totalChanges} line(s) changed.`,
               `- **Health (${score}/100, Grade ${grade}):** ${healthDeductions.length > 0 ? `Starts at 100, deductions: ${healthDeductions.join(", ")}.` : "Starts at 100 with zero deductions."}`,
               `- **Security (${secText}):** ${uniqueSecrets.length} secret finding(s), ${uniqueSecurity.length} security pattern finding(s).`,
               ``,
@@ -1183,33 +1037,45 @@ jobs:
               `</details>`,
             ].join("\n");
 
+            const metricsTable = buildMetricsTableHtml({
+              baseAsset,
+              riskLevel,
+              mergeRisk,
+              effort,
+              score,
+              grade,
+              secSvg,
+              secText,
+            });
+
+            const inlineSummaryLines = inlineFindings.length > 0
+              ? [
+                  ``,
+                  `**Issues Found (${inlineFindings.length}):**`,
+                  ...inlineFindings.slice(0, 5).map((item) => {
+                    const dh = crypto.createHash("sha256").update(item.path).digest("hex");
+                    const link = `https://github.com/${owner}/${repo}/pull/${prNumber}/files#diff-${dh}R${item.line}`;
+                    const firstLine = item.body.split("\n")[0];
+                    return `- [\`${item.path}:${item.line}\`](${link}) - ${firstLine}`;
+                  }),
+                ]
+              : [];
+
             const commentBody = [
               marker,
+              `<!-- eozka-pr-bot:sha=${pr.head.sha} -->`,
               `<p align="left">`,
               `  <img src="${baseAsset}/eOzka-Monogram-Badge.svg" width="28" align="absmiddle" alt="eOzka" />`,
               `  &nbsp;<strong>eOzka Bot - Review AUGMENTED</strong>`,
               `</p>`,
               ``,
-              `<p align="left">`,
-              `  <img src="${baseAsset}/risk-${riskLevel}.svg" width="52" align="absmiddle" alt="Risk ${riskLevel}/5" />`,
-              `  &nbsp;<strong>Risk:</strong> ${mergeRisk} (${riskLevel}/5)`,
-              `  &nbsp;&nbsp;&nbsp;`,
-              `  <img src="${baseAsset}/effort-${effort}.svg" width="52" align="absmiddle" alt="Effort ${effort}/5" />`,
-              `  &nbsp;<strong>Effort:</strong> ${effort}/5`,
-              `  &nbsp;&nbsp;&nbsp;`,
-              `  <img src="${baseAsset}/health-${grade.toLowerCase()}.svg" width="52" align="absmiddle" alt="Health ${score}/100" />`,
-              `  &nbsp;<strong>Health:</strong> ${score}/100`,
-              `  &nbsp;&nbsp;&nbsp;`,
-              `  <img src="${baseAsset}/${secSvg}" width="52" align="absmiddle" alt="Security ${secText}" />`,
-              `  &nbsp;<strong>Security:</strong> ${secText}`,
-              `</p>`,
+              metricsTable,
+              incrementalNote,
               ``,
               `### PR Summary`,
               ``,
               riskNarrative,
-              ...(inlineFindings.length > 0
-                ? [``, `**Issues Found (${inlineFindings.length}):** Posted as inline review comments (see **Prompt for AI Agents** below).`]
-                : []),
+              ...inlineSummaryLines,
               ``,
               walkthroughBlock,
               preMergeBlock,

@@ -15,6 +15,12 @@ conventional_commits: true
 strict_checks: true
 ai_skip_maintainers: false
 
+ignore_paths:
+  - "dist/"
+  - "build/"
+  - "*.lock"
+  - "*.min.js"
+
 # REMOVE AFTER TESTING: allows listed maintainers/CODEOWNERS to trigger AI review during testing
 ai_testing_authors:
   - Inkesk-Dozing
